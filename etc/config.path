@@ -1,0 +1,42 @@
+root = root or "./"
+template_root = template_root or root
+common_root = common_root or "../../common/"
+skynet_root = template_root .. "3rd/skynet/"
+
+preload = template_root .. "src/lualib/base/preload.lua"
+thread = thread or 8
+--logger = "./logs/skynet.log"
+logpath = logpath or "."
+harbor = 0
+start = start or "main" -- main script
+bootstrap = "snlua bootstrap" -- The service for bootstrap
+-- snax_interface_g = "snax_g"
+cpath = skynet_root .. "cservice/?.so"
+enablessl = true
+-- daemon = "./skynet.pid"
+
+local project_service = ""
+local project_lua_path = ""
+local project_cpath = ""
+if root ~= template_root then
+    project_service = root .. "src/?.lua;"
+    project_lua_path = root .. "?.lua;" .. root .. "?/init.lua;" ..
+        root .. "src/lualib/?.lua;" .. root .. "src/lualib/?/init.lua;" ..
+        root .. "src/service/?.lua;" .. root .. "src/service/?/init.lua;" .. root .. "src/service/?/?.lua;"
+    project_cpath = root .. "luaclib/?.so;"
+end
+
+luaservice = project_service .. template_root .. "src/?.lua;" ..
+    skynet_root .. "service/?.lua;" .. template_root .. "src/service/init.lua;"
+lualoader = skynet_root .. "lualib/loader.lua"
+lua_path = skynet_root .. "lualib/?.lua;" .. skynet_root .. "lualib/?/init.lua;" ..
+    common_root .. "enum/?.lua;" .. common_root .. "?.lua;" .. common_root .. "?/init.lua;" ..
+    project_lua_path ..
+    template_root .. "?.lua;" .. template_root .. "?/init.lua;" ..
+    template_root .. "src/lualib/?.lua;" .. template_root .. "src/lualib/?/init.lua;" ..
+    template_root .. "src/lualib/base/?.lua;" ..
+    template_root .. "src/service/?.lua;" .. template_root .. "src/service/?/init.lua;" ..
+    template_root .. "src/service/?/?.lua;" ..
+    template_root .. "3rd/lua-protobuf/?.lua;" .. template_root .. "3rd/lua-protobuf/?/init.lua"
+lua_cpath = skynet_root .. "luaclib/?.so;" .. project_cpath .. template_root .. "luaclib/?.so"
+snax = project_service .. template_root .. "src/?.lua"
