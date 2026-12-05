@@ -50,6 +50,19 @@ function M.start(id)
     M.request("POST", "/containers/" .. escape(id) .. "/start")
 end
 
+function M.wait(id, timeout)
+    local args = { "curl", "-q", "--silent", "--show-error", "--noproxy", "*",
+        "--max-time", tostring(timeout or 15),
+        "--unix-socket", M.socket, "-X", "POST", "-w", "%{http_code}",
+        "http://localhost" .. M.api .. "/containers/" .. escape(id) .. "/wait" }
+    local output = command.run(args)
+    if not output then return nil end
+    local status = tonumber(output:sub(-3))
+    if not status or status < 200 or status >= 300 then return nil end
+    local decoded = #output > 3 and json.decode(output:sub(1, -4)) or {}
+    return decoded.StatusCode
+end
+
 function M.archive(id, path, dest, limit)
     local url = "http://localhost" .. M.api .. "/containers/" .. escape(id) .. "/archive?path=" .. escape(path)
     local status = assert(command.run({ "curl", "-q", "--silent", "--show-error", "--noproxy", "*",

@@ -1,4 +1,18 @@
-local Frame = { request = 1, response = 2, notification = 3, routing_error = 4 }
+local Frame = {
+    request = 1,
+    response = 2,
+    notification = 3,
+    routing_error = 4,
+    reserved_apps = {
+        login = true,
+        ["app-center"] = true,
+        ["user-management"] = true,
+    },
+}
+
+function Frame.is_reserved_app(id)
+    return Frame.reserved_apps[id] == true
+end
 
 function Frame.valid_app(id)
     return type(id) == "string" and #id <= 63 and id:match("^[a-z][a-z0-9%-]*$") ~= nil
