@@ -11,7 +11,7 @@ if skynet.localname(".router") then reload(".router", "router") end
 local _, states = skynet.call(".main", "lua", "status")
 local count = 0
 for address in states:gmatch("(%.agent_%d+) :%x+ ready") do
-    reload(address, "agent", "agent.app", "agent.handler", "agent.chat",
+    reload(address, "agent", "agent.app", "agent.handler",
         "agent.session", "agent.agent", "agent.run")
     count = count + 1
 end
