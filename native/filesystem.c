@@ -64,34 +64,6 @@ static int make_directory_removable(lua_State *L) {
         return luaL_error(L, "make directory removable: %s", strerror(errno));
     return 0;
 }
-static int sandbox(lua_State *L) {
-    luaL_checktype(L, 1, LUA_TTABLE);
-    const char *root = luaL_checkstring(L, 2);
-    size_t count = lua_rawlen(L, 1), deps = lua_istable(L, 3) ? lua_rawlen(L, 3) : 0;
-    luaL_argcheck(L, count <= 256 && deps <= 128, 1, "too many arguments");
-    luaL_checkstack(L, count + deps + 16, "arguments too large");
-    const char **argv = lua_newuserdatauv(L, (count + 1) * sizeof(char *), 0);
-    const char **paths = lua_newuserdatauv(L, (deps + 1) * sizeof(char *), 0);
-    for (size_t i = 0; i < count; ++i) {
-        lua_rawgeti(L, 1, i + 1);
-        argv[i] = luaL_checkstring(L, -1);
-    }
-    for (size_t i = 0; i < deps; ++i) {
-        lua_rawgeti(L, 3, i + 1);
-        paths[i] = luaL_checkstring(L, -1);
-    }
-    argv[count] = paths[deps] = NULL;
-    char **result = ar_sandbox(argv, root, paths);
-    if (!result)
-        return luaL_error(L, "sandbox: %s", strerror(errno));
-    lua_newtable(L);
-    for (int i = 0; result[i]; ++i) {
-        lua_pushstring(L, result[i]);
-        lua_rawseti(L, -2, i + 1);
-    }
-    ar_argv_free(result);
-    return 1;
-}
 static int apply_patch(lua_State *L) {
     char *result = ar_patch(luaL_checkstring(L, 1), luaL_checkstring(L, 2), 0);
     if (!result)
@@ -101,7 +73,7 @@ static int apply_patch(lua_State *L) {
     return 1;
 }
 static int prepare_patch(lua_State *L) {
-    char *result = ar_prepare_patch(luaL_checkstring(L, 1), luaL_checkstring(L, 2), lua_toboolean(L, 3));
+    char *result = ar_prepare_patch(luaL_checkstring(L, 1), luaL_checkstring(L, 2), 0);
     if (!result)
         return luaL_error(L, "patch: %s", strerror(errno));
     lua_pushstring(L, result);
@@ -111,7 +83,7 @@ static int prepare_patch(lua_State *L) {
 int luaopen_agent_filesystem(lua_State *L) {
     const luaL_Reg functions[] = {{"realpath", real_path},          {"temporary_file", temporary_file},
                                   {"read_file", read_file},         {"atomic_write", atomic_write},
-                                  {"remove_file", remove_file},     {"sandbox", sandbox},
+                                  {"remove_file", remove_file},
                                   {"make_directory_removable", make_directory_removable},
                                   {"prepare_patch", prepare_patch}, {"apply_patch", apply_patch}, {NULL, NULL}};
     luaL_newlib(L, functions);

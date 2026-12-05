@@ -62,7 +62,7 @@ static int spawn_process(lua_State *L) {
         env[i] = luaL_checkstring(L, -1);
     }
     argv[argc] = env[envc] = NULL;
-    ar_process *handle = ar_spawn(launcher, cwd, argv, env, lua_toboolean(L, 5));
+    ar_process *handle = ar_spawn(launcher, cwd, argv, env);
     if (!handle)
         return luaL_error(L, "process spawn: %s", strerror(errno));
     Process *p = lua_newuserdatauv(L, sizeof(*p), 0);

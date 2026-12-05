@@ -34,7 +34,7 @@ native: | bin
 
 process filesystem: native | luaclib
 	@$(CC) $(MODULE_FLAGS) -Wextra -I"$(NATIVE_DIR)" "native/$@.c" \
-		"$(NATIVE_BUILD)/libagent_runtime.a" -o "luaclib/agent_$@.so" -lutil
+		"$(NATIVE_BUILD)/libagent_runtime.a" -o "luaclib/agent_$@.so"
 
 test-native:
 	@$(MAKE) -C "$(NATIVE_DIR)" BUILD_DIR="$(NATIVE_BUILD)" CC="$(CC)" test

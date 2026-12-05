@@ -104,7 +104,7 @@ function M.control(config, command, timeout_ticks, skip_center)
     local template_root = skynet.getenv("template_root")
     local handle = native.spawn(template_root .. "bin/process_launcher", ".",
         { "/bin/sh", template_root .. "deploy/console.sh", command, tostring(config.control_port) },
-        { "PATH=/usr/bin:/bin", "LC_ALL=C" }, false)
+        { "PATH=/usr/bin:/bin", "LC_ALL=C" })
     local output, readers, ids = {}, 0, {}
     local function attach(fd)
         if not fd then return end
