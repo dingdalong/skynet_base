@@ -11,7 +11,14 @@ describe("node", function()
         watcher = {
             started = false,
             closed = false,
-            start = function(self) self.started = true end,
+            start = function(self, request_only)
+                self.started = true
+                self.request_only = request_only
+            end,
+            apply = function(self, paths)
+                self.requested = paths
+                return "ok", "已生效 files=" .. table.concat(paths, ",")
+            end,
             close = function(self)
                 assert.are.equal(6, #calls)
                 self.closed = true
@@ -158,6 +165,7 @@ describe("node", function()
         package.loaded["etc.cfg"].channel = "develop"
         start()
         assert.is_true(watcher.started)
+        assert.is_false(watcher.request_only)
         for index = 2, #instance.services do assert.is_true(instance.services[index].ready) end
         assert.is_true(instance:close())
         assert.is_true(watcher.closed)
@@ -393,5 +401,95 @@ describe("node", function()
         assert.is_true(coroutine.resume(b))
         assert.is_true(first)
         assert.is_true(second)
+    end)
+
+    describe("容器控制文件", function()
+        local files
+
+        before_each(function()
+            package.loaded["etc.cfg"].runtime.file_control = true
+            files = { ["/tmp/skynet-hotfix"] = "stale\nsrc/old.lua\n", ["/tmp/skynet-stop"] = "" }
+            environment.os.remove = function(path)
+                local existed = files[path] ~= nil
+                files[path] = nil
+                return existed or nil
+            end
+            environment.os.rename = function(from, to)
+                files[to] = assert(files[from])
+                files[from] = nil
+                return true
+            end
+            environment.io = {
+                open = function(path, mode)
+                    if mode:sub(1, 1) == "r" then
+                        local content = files[path]
+                        return content and { read = function() return content end, close = function() return true end }
+                    end
+                    local chunks = {}
+                    return {
+                        write = function(handle, ...)
+                            for _, chunk in ipairs({ ... }) do chunks[#chunks + 1] = chunk end
+                            return handle
+                        end,
+                        close = function()
+                            files[path] = table.concat(chunks)
+                            return true
+                        end,
+                    }
+                end,
+            }
+        end)
+
+        it("启动清除上次留下的控制文件，非开发渠道只记录源码基线", function()
+            start()
+            assert.are.equal("", files["/tmp/skynet-ready"])
+            assert.is_nil(files["/tmp/skynet-hotfix"])
+            assert.is_nil(files["/tmp/skynet-stop"])
+            assert.is_true(watcher.started)
+            assert.is_true(watcher.request_only)
+            assert.are.equal(6, #launched)
+        end)
+
+        it("开发渠道的容器节点同时定时扫描源码", function()
+            package.loaded["etc.cfg"].channel = "develop"
+            start()
+            assert.is_false(watcher.request_only)
+        end)
+
+        it("按请求文件热修并回显请求编号，收到关服文件后结束轮询", function()
+            start()
+            files["/tmp/skynet-hotfix"] = "token-1\nsrc/service/a.lua\n../server_template/src/lualib/b.lua\n"
+            local loop = coroutine.create(forks[1])
+            assert.is_true(coroutine.resume(loop))
+            assert.same({ "src/service/a.lua", "../server_template/src/lualib/b.lua" }, watcher.requested)
+            assert.is_nil(files["/tmp/skynet-hotfix"])
+            assert.is_nil(files["/tmp/skynet-hotfix-result.tmp"])
+            assert.are.equal("token-1\nok\n已生效 files=src/service/a.lua,../server_template/src/lualib/b.lua\n",
+                files["/tmp/skynet-hotfix-result"])
+            files["/tmp/skynet-stop"] = ""
+            assert.is_true(coroutine.resume(loop))
+            assert.are.equal("dead", coroutine.status(loop))
+            assert.is_true(instance.shutdown_started)
+        end)
+
+        it("缺少文件列表的请求直接返回失败，不触发热修", function()
+            start()
+            files["/tmp/skynet-hotfix"] = "token-2\n"
+            assert.is_true(coroutine.resume(coroutine.create(forks[1])))
+            assert.is_nil(watcher.requested)
+            assert.are.equal("token-2\nrejected\n热修请求缺少请求编号或文件列表\n", files["/tmp/skynet-hotfix-result"])
+        end)
+
+        it("写回结果失败只记录日志，轮询继续处理关服", function()
+            start()
+            files["/tmp/skynet-hotfix"] = "token-3\nsrc/service/a.lua\n"
+            environment.os.rename = function() return nil, "磁盘已满" end
+            local loop = coroutine.create(forks[1])
+            assert.is_true(coroutine.resume(loop))
+            assert.matches("%[main%] answer_hotfix_request 失败 error=.*磁盘已满", logs[#logs])
+            files["/tmp/skynet-stop"] = ""
+            assert.is_true(coroutine.resume(loop))
+            assert.is_true(instance.shutdown_started)
+        end)
     end)
 end)

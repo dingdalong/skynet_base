@@ -16,7 +16,8 @@ local SETTLE_TICKS = 20
 ---@field changed_at integer?
 ---@field pending table<integer, table<string, string>> 模块名到文件路径
 ---@field closing boolean
----@field running boolean
+---@field running boolean 定时扫描协程是否在运行
+---@field applying boolean 是否有一轮热修正在等待各服务响应
 ---@field last_error string?
 local HotfixWatch = class()
 
@@ -124,6 +125,7 @@ function HotfixWatch:ctor(node, roots)
     self.pending = {}
     self.closing = false
     self.running = false
+    self.applying = false
 end
 
 ---@return table<string, string>
@@ -136,9 +138,14 @@ function HotfixWatch:_snapshot()
     return snapshot, modules
 end
 
-function HotfixWatch:start()
+---@param request_only boolean? 为 true 时只记录源码基线，等待运维请求，不定时扫描
+function HotfixWatch:start(request_only)
     assert(not self.running and not self.closing, "热修监听不能重复启动")
     self.snapshot, self.modules = self:_snapshot()
+    if request_only then
+        log.info("hotfix_watch", "start", "记录源码基线，等待热修请求 roots=%s", table.concat(self.roots, ","))
+        return
+    end
     self.running = true
     log.info("hotfix_watch", "start", "监听源码 roots=%s poll_ticks=%d settle_ticks=%d",
         table.concat(self.roots, ","), POLL_TICKS, SETTLE_TICKS)
@@ -146,17 +153,23 @@ function HotfixWatch:start()
 end
 
 ---@param modules table<string, string>
+---@return boolean ok
+---@return string summary
 function HotfixWatch:_reload(modules)
-    local targets = { { name = ".main", address = skynet.self() } }
+    local services = { { name = ".main", address = skynet.self() } }
     for _, service in ipairs(self.node.services) do
-        if service.ready and not service.closed then targets[#targets + 1] = service end
+        if service.ready and not service.closed then services[#services + 1] = service end
     end
-    local candidates = {}
-    for _, target in ipairs(targets) do
+    -- 只向有待更新模块的服务发送；没有新修改时只重试此前失败的服务。
+    local targets, candidates = {}, {}
+    for _, target in ipairs(services) do
         local pending = self.pending[target.address] or {}
-        self.pending[target.address] = pending
         for name, path in pairs(modules) do pending[name] = path end
-        for name, path in pairs(pending) do candidates[name] = path end
+        if next(pending) then
+            self.pending[target.address] = pending
+            targets[#targets + 1] = target
+            for name, path in pairs(pending) do candidates[name] = path end
+        end
     end
     local errors = {}
     for _, name in ipairs(sorted_names(candidates)) do
@@ -171,8 +184,9 @@ function HotfixWatch:_reload(modules)
         end
     end
     if #errors > 0 then
-        log.failure("hotfix_watch", "reload", "预检查失败 errors=" .. table.concat(errors, "; "))
-        return
+        local summary = "预检查失败 errors=" .. table.concat(errors, "; ")
+        log.failure("hotfix_watch", "reload", summary)
+        return false, summary
     end
     local requests = skynet.request()
     for _, target in ipairs(targets) do
@@ -202,15 +216,92 @@ function HotfixWatch:_reload(modules)
     end
     local files = table.concat(sorted_names(updated), ",")
     if #errors > 0 then
-        local result = next(updated) and "部分更新" or "热修失败"
-        log.failure("hotfix_watch", "reload", result .. " files=" .. files .. " errors=" .. table.concat(errors, "; "))
-    elseif next(updated) then
+        local summary = (next(updated) and "部分更新" or "热修失败") .. " files=" .. files
+            .. " errors=" .. table.concat(errors, "; ")
+        log.failure("hotfix_watch", "reload", summary)
+        return false, summary
+    end
+    if next(updated) then
         log.info("hotfix_watch", "reload", "已更新 files=%s", files)
     end
+    return true, "已更新 files=" .. files
+end
+
+--- 用新快照替换基线，把有变化的模块交给各服务；新增和删除文件只报告，需要重启生效。
+---@param current table<string, string>
+---@param current_modules table<string, string>
+---@param retry boolean 没有新修改时是否重试此前失败的服务
+---@return boolean ok
+---@return string summary
+function HotfixWatch:_update(current, current_modules, retry)
+    local modules, errors = {}, {}
+    for path, content in pairs(current) do
+        if self.snapshot[path] == nil then
+            errors[#errors + 1] = "新增文件需重启生效 path=" .. path
+        elseif self.snapshot[path] ~= content then
+            modules[current_modules[path]] = path
+        end
+    end
+    for path in pairs(self.snapshot) do
+        if current[path] == nil then
+            errors[#errors + 1] = "删除文件需重启生效 path=" .. path
+        end
+    end
+    for _, err in ipairs(errors) do log.failure("hotfix_watch", "update", err) end
+    self.snapshot = current
+    self.modules = current_modules
+    self.candidate = nil
+    local ok, summary = true, nil
+    if next(modules) or (retry and next(self.pending)) then
+        -- 分发期间会让出协程；标记保证定时扫描和运维请求不会同时修改待更新列表。
+        self.applying = true
+        local called, reloaded, result = pcall(self._reload, self, modules)
+        self.applying = false
+        if called then
+            ok, summary = reloaded, result
+        else
+            ok, summary = false, tostring(reloaded)
+            log.failure("hotfix_watch", "reload", summary)
+        end
+    end
+    if #errors > 0 then
+        ok = false
+        summary = table.concat(errors, "; ") .. (summary and "; " .. summary or "")
+    end
+    return ok, summary or "源码没有变化"
+end
+
+--- 运维请求时立即对比源码并热修，不等待稳定期。
+--- 文件内容已在所有服务生效时返回 ok，因此重复请求同一批文件不会重复分发。
+--- rejected 表示请求在对比基线前被拒绝，各服务和基线都没有变化；failed 表示基线已更新但未全部生效。
+---@param paths string[] 请求热修的文件，使用相对节点工作目录的路径
+---@return "ok"|"failed"|"rejected" status
+---@return string summary
+function HotfixWatch:apply(paths)
+    while self.applying and not self.closing do skynet.sleep(1) end
+    if self.closing or self.node.closing then return "rejected", "节点正在关闭" end
+    local scanned, current, current_modules = pcall(self._snapshot, self)
+    if not scanned then
+        local summary = tostring(current)
+        log.failure("hotfix_watch", "apply", summary)
+        return "rejected", summary
+    end
+    local unsupported = {}
+    for _, path in ipairs(paths) do
+        if not current_modules[path] then unsupported[#unsupported + 1] = path end
+    end
+    if #unsupported > 0 then
+        local summary = "不支持热修 files=" .. table.concat(unsupported, ",")
+        log.failure("hotfix_watch", "apply", summary)
+        return "rejected", summary
+    end
+    local ok, summary = self:_update(current, current_modules, true)
+    if not ok then return "failed", summary end
+    return "ok", "已生效 files=" .. table.concat(paths, ",")
 end
 
 function HotfixWatch:poll()
-    if self.closing or self.node.closing then return end
+    if self.closing or self.node.closing or self.applying then return end
     local current, current_modules = self:_snapshot()
     if equal(self.snapshot, current) then
         self.candidate = nil
@@ -222,23 +313,7 @@ function HotfixWatch:poll()
         return
     end
     if skynet.now() - self.changed_at < SETTLE_TICKS then return end
-    local modules = {}
-    for path, content in pairs(current) do
-        if self.snapshot[path] == nil then
-            log.failure("hotfix_watch", "poll", "新增文件需重启生效 path=" .. path)
-        elseif self.snapshot[path] ~= content then
-            modules[current_modules[path]] = path
-        end
-    end
-    for path in pairs(self.snapshot) do
-        if current[path] == nil then
-            log.failure("hotfix_watch", "poll", "删除文件需重启生效 path=" .. path)
-        end
-    end
-    self.snapshot = current
-    self.modules = current_modules
-    self.candidate = nil
-    if next(modules) then self:_reload(modules) end
+    self:_update(current, current_modules, false)
 end
 
 function HotfixWatch:_run()
@@ -256,7 +331,7 @@ end
 function HotfixWatch:close()
     self.closing = true
     skynet.wakeup(self)
-    while self.running do skynet.sleep(1) end
+    while self.running or self.applying do skynet.sleep(1) end
 end
 
 return HotfixWatch

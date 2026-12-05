@@ -62,13 +62,19 @@ function Node:init(start_services)
     skynet.register(".main")
     -- 控制台先就绪，业务服务初始化卡住时仍可显式强制结束进程。
     if config.runtime.file_control then
-        os.remove("/tmp/skynet-ready")
-        os.remove("/tmp/skynet-stop")
+        for _, path in ipairs({ "/tmp/skynet-ready", "/tmp/skynet-stop", "/tmp/skynet-hotfix", "/tmp/skynet-hotfix-result" }) do
+            os.remove(path)
+        end
     else
         local console = skynet.newservice("debug_console", "127.0.0.1", config.runtime.control_port)
         self.services[#self.services + 1] = { name = "debug_console", address = console }
     end
     start_services(self)
+    -- 开发渠道定时扫描源码；容器节点没有调试控制台，记录源码基线后由运维请求文件触发热修。
+    if config.channel == "develop" or config.runtime.file_control then
+        self.hotfix_watch = HotfixWatch:new(self)
+        self.hotfix_watch:start(config.channel ~= "develop")
+    end
     if config.runtime.file_control then
         assert(io.open("/tmp/skynet-ready", "w")):close()
         skynet.fork(function()
@@ -76,15 +82,38 @@ function Node:init(start_services)
                 if os.remove("/tmp/skynet-stop") then
                     self:shutdown({}); return
                 end
+                local ok, err = xpcall(function() self:answer_hotfix_request() end, debug.traceback)
+                if not ok then log.failure(SERVICE_NAME, "answer_hotfix_request", err) end
                 skynet.sleep(20)
             end
         end)
     end
-    if config.channel == "develop" then
-        self.hotfix_watch = HotfixWatch:new(self)
-        self.hotfix_watch:start()
-    end
     log.info(SERVICE_NAME, "init", "启动完成 channel=%s services=%d", config.channel, #self.services)
+end
+
+-- 运维拷入源码后写入请求文件：首行是请求编号，其余每行一个相对节点工作目录的文件路径。
+-- 结果依次是请求编号、状态（ok、failed、rejected）和说明；先写临时文件再改名，
+-- 运维脚本按请求编号读取，不会读到半份或上一次的结果，并按状态决定是否恢复原文件。
+function Node:answer_hotfix_request()
+    local request = io.open("/tmp/skynet-hotfix", "rb")
+    if not request then return end
+    local content = request:read("a") or ""
+    request:close()
+    os.remove("/tmp/skynet-hotfix")
+    local token, paths = nil, {}
+    for line in content:gmatch("[^\r\n]+") do
+        if token then paths[#paths + 1] = line else token = line end
+    end
+    local status, summary = "rejected", "热修请求缺少请求编号或文件列表"
+    if token and #paths > 0 then
+        status, summary = assert(self.hotfix_watch):apply(paths)
+    end
+    log.info(SERVICE_NAME, "answer_hotfix_request", "热修请求 token=%s status=%s files=%s summary=%s",
+        token, status, table.concat(paths, ","), summary)
+    local output = assert(io.open("/tmp/skynet-hotfix-result.tmp", "wb"))
+    assert(output:write(token or "", "\n", status, "\n", summary, "\n"))
+    assert(output:close())
+    assert(os.rename("/tmp/skynet-hotfix-result.tmp", "/tmp/skynet-hotfix-result"))
 end
 
 ---@return string

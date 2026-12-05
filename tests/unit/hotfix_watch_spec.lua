@@ -398,4 +398,130 @@ describe("hotfix_watch", function()
         assert.same({}, watch.pending)
         assert.are.equal("return { version = 2 }", watch.snapshot[rpc_path])
     end)
+
+    it("请求模式只记录基线，不启动定时扫描", function()
+        watch = require("helper.hotfix_watch"):new(node, root)
+        watch:start(true)
+        assert.is_false(watch.running)
+        assert.is_nil(fork)
+        assert.are.equal("return {}", watch.snapshot[root .. "/lualib/base/rpc.lua"])
+        assert.matches("等待热修请求", logs[1])
+        watch:close()
+    end)
+
+    it("运维请求立即热修全部服务，重复请求同一批文件不再分发", function()
+        local path = root .. "/service/client/user.lua"
+        write(path, "return { version = 2 }")
+        assert.same({ "ok", "已生效 files=" .. path }, { watch:apply({ path }) })
+        for index, address in ipairs({ 1, 11, 12 }) do
+            assert.same(table.pack(address, "debug", "HOTFIX", "client.user"), calls[index])
+        end
+        assert.same({ "ok", "已生效 files=" .. path }, { watch:apply({ path }) })
+        assert.are.equal(3, #calls)
+    end)
+
+    it("运维请求拒绝不支持热修的文件，不分发也不改变基线", function()
+        local user = root .. "/service/client/user.lua"
+        local preload = root .. "/lualib/base/preload.lua"
+        local missing = root .. "/lualib/missing.lua"
+        write(user, "return { version = 2 }")
+        assert.same({ "rejected", "不支持热修 files=" .. preload .. "," .. missing },
+            { watch:apply({ user, preload, missing }) })
+        assert.same({}, calls)
+        assert.matches("不支持热修", logs[1])
+        assert.same({ "ok", "已生效 files=" .. user }, { watch:apply({ user }) })
+        assert.are.equal(3, #calls)
+    end)
+
+    it("运维请求报告新增文件和预检查失败，不分发任何模块", function()
+        local path = root .. "/service/client/user.lua"
+        write(path, "return [")
+        write(root .. "/lualib/new.lua", "return {}")
+        local status, summary = watch:apply({ path })
+        assert.are.equal("failed", status)
+        assert.is_truthy(summary:find("新增文件需重启生效 path=" .. root .. "/lualib/new.lua; 预检查失败 errors=", 1, true))
+        assert.same({}, calls)
+    end)
+
+    it("运维脚本恢复原文件后再次请求，把已更新的服务换回原代码", function()
+        local path = root .. "/lualib/base/rpc.lua"
+        respond = function(request)
+            if request[1] == 11 then return table.pack(false, "模块执行失败") end
+            return table.pack(true, nil, { updated = { "rpc" }, skipped = {} })
+        end
+        write(path, "return { version = 2 }")
+        assert.are.equal("failed", (watch:apply({ path })))
+        respond = function() return table.pack(true, nil, { updated = { "rpc" }, skipped = {} }) end
+        write(path, "return {}")
+        assert.same({ "ok", "已生效 files=" .. path }, { watch:apply({ path }) })
+        assert.are.equal(6, #calls)
+        for index, address in ipairs({ 1, 11, 12 }) do
+            assert.same(table.pack(address, "debug", "HOTFIX", "rpc"), calls[3 + index])
+        end
+        assert.are.equal("return {}", watch.snapshot[path])
+        assert.same({}, watch.pending)
+    end)
+
+    it("运维请求只向此前失败的服务重试积压模块", function()
+        respond = function(request)
+            if request[1] == 11 then return table.pack(false, "模块执行失败") end
+            return table.pack(true, nil, { updated = { "rpc" }, skipped = {} })
+        end
+        local path = root .. "/lualib/base/rpc.lua"
+        write(path, "return { version = 2 }")
+        assert.same({ "failed", "部分更新 files=" .. path .. " errors=.websocket_1: 模块执行失败" },
+            { watch:apply({ path }) })
+        respond = function() return table.pack(true, nil, { updated = { "rpc" }, skipped = {} }) end
+        assert.same({ "ok", "已生效 files=" .. path }, { watch:apply({ path }) })
+        assert.are.equal(4, #calls)
+        assert.same(table.pack(11, "debug", "HOTFIX", "rpc"), calls[4])
+        assert.same({}, watch.pending)
+    end)
+
+    it("运维请求等待在途的扫描批次结束，再按最新基线返回结果", function()
+        local path = root .. "/lualib/base/rpc.lua"
+        local released = false
+        respond = function()
+            if not released then coroutine.yield("hotfix response") end
+            return table.pack(true, nil, { updated = { "rpc" }, skipped = {} })
+        end
+        write(path, "return { version = 2 }")
+        watch:poll()
+        now = 20
+        local scanning = coroutine.create(function() watch:poll() end)
+        assert.same({ true, "hotfix response" }, { coroutine.resume(scanning) })
+        assert.is_true(watch.applying)
+        local result
+        local requesting = coroutine.create(function() result = { watch:apply({ path }) } end)
+        assert.same({ true, 1 }, { coroutine.resume(requesting) })
+        watch:poll()
+        released = true
+        assert.is_true(coroutine.resume(scanning))
+        assert.is_false(watch.applying)
+        assert.is_true(coroutine.resume(requesting))
+        assert.same({ "ok", "已生效 files=" .. path }, result)
+        assert.are.equal(3, #calls)
+    end)
+
+    it("关闭等待在途的运维请求收齐响应，之后的请求直接拒绝", function()
+        local path = root .. "/lualib/base/rpc.lua"
+        local released = false
+        respond = function()
+            if not released then coroutine.yield("hotfix response") end
+            return table.pack(true, nil, { updated = { "rpc" }, skipped = {} })
+        end
+        write(path, "return { version = 2 }")
+        local requesting = coroutine.create(function() return watch:apply({ path }) end)
+        assert.same({ true, "hotfix response" }, { coroutine.resume(requesting) })
+        local closed = false
+        local closing = coroutine.create(function()
+            watch:close(); closed = true
+        end)
+        assert.same({ true, 1 }, { coroutine.resume(closing) })
+        released = true
+        assert.same({ true, "ok", "已生效 files=" .. path }, { coroutine.resume(requesting) })
+        assert.is_true(coroutine.resume(closing))
+        assert.is_true(closed)
+        assert.same({ "rejected", "节点正在关闭" }, { watch:apply({ path }) })
+    end)
 end)
