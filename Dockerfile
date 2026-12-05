@@ -9,7 +9,7 @@ COPY server/server_template/toolchain.mk ./toolchain.mk
 COPY server/server_template/3rd ./3rd
 COPY server/server_template/native ./native
 COPY server/server_template/deploy/build-luaposix.sh ./deploy/build-luaposix.sh
-RUN make -f toolchain.mk linux MALLOC_STATICLIB= SKYNET_DEFINES=-DNOUSE_JEMALLOC
+RUN make -f toolchain.mk build
 RUN --network=none sh deploy/build-luaposix.sh \
     && cp -R /opt/posix/posix ./luaclib/posix
 

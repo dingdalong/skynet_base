@@ -63,8 +63,8 @@ skynet.start(function()
         local service_abs = template_root .. "/src/lualib/base/service.lua"
         local worker_rel = "src/service/watch_worker/init.lua"
         local helper_rel = "src/lualib/watch_helper.lua"
-        local node_rel = "../template/src/lualib/base/node.lua"
-        local service_rel = "../template/src/lualib/base/service.lua"
+        local node_rel = "../server_template/src/lualib/base/node.lua"
+        local service_rel = "../server_template/src/lualib/base/service.lua"
 
         local worker_src = support.read(worker_abs)
         local helper_src = support.read(helper_abs)

@@ -18,12 +18,7 @@ local function common_config()
     return {
         worker_thread = 8,
         database = { host = "localhost", port = 27017 },
-        runtime = {
-            control_port = 18000,
-            root = "./",
-            template_root = "../server_template/",
-            skynet_root = "../server_template/3rd/skynet/",
-        },
+        runtime = { control_port = 18000 },
         protocol = {
             agent_gateway_schema_dir = "../../common/proto",
         },
@@ -128,31 +123,30 @@ describe("config.loader", function()
         assert.are.equal(3, config.application.instances)
     end)
 
-    it("按 Skynet 配置导出项目、模板与 Skynet 根目录，模板根目录默认同项目根目录", function()
-        local values = {}
+    it("从同一份启动配置导出节点与模板测试的目录", function()
         local saved = package.loaded.skynet
-        package.loaded.skynet = { getenv = function(key) return values[key] end }
         finally(function() package.loaded.skynet = saved end)
 
-        values = { root = "./", template_root = "../server_template/" }
-        local runtime = loader.defaults().runtime
-        assert.are.equal("./", runtime.root)
-        assert.are.equal("../server_template/", runtime.template_root)
-        assert.are.equal("../server_template/3rd/skynet/", runtime.skynet_root)
+        local function from_layout(template_root)
+            local values = { template_root = template_root }
+            assert(loadfile("etc/config.path", "t", values))()
+            package.loaded.skynet = { getenv = function(key) return values[key] end }
+            return loader.defaults()
+        end
 
-        values = { skynet_root = "/opt/skynet/" }
-        runtime = loader.defaults().runtime
-        assert.are.equal("./", runtime.root)
-        assert.are.equal("./", runtime.template_root)
-        assert.are.equal("/opt/skynet/", runtime.skynet_root)
+        local project = from_layout("../server_template/")
+        assert.are.equal("../server_template/", project.runtime.template_root)
+        assert.are.equal("../server_template/3rd/skynet/", project.runtime.skynet_root)
+        assert.are.equal("../../common/proto", project.protocol.agent_gateway_schema_dir)
+
+        local template = from_layout()
+        assert.are.equal("./", template.runtime.template_root)
+        assert.are.equal("./3rd/skynet/", template.runtime.skynet_root)
     end)
 
-    it("拒绝无效的工作线程数、控制端口、运行目录和数据库配置", function()
+    it("拒绝无效的工作线程数、控制端口和数据库配置", function()
         assert_build_error(function(common) common.worker_thread = 0 end, "worker_thread")
         assert_build_error(function(_, channel) channel.runtime.control_port = 0 end, "runtime.control_port")
-        for _, key in ipairs({ "root", "template_root", "skynet_root" }) do
-            assert_build_error(function(common) common.runtime[key] = "" end, "runtime." .. key)
-        end
         assert_build_error(function(common) common.database.port = 65536 end, "database.port")
         assert_build_error(function(common) common.database.service = "" end, "database.service")
         assert_build_error(function(common)

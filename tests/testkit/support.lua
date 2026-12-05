@@ -101,11 +101,10 @@ function M.control(config, command, timeout_ticks, skip_center)
         end, "应用中心应先排空应用并关闭", 2000)
     end
     local native = require("agent_process")
-    local filesystem = require("agent_filesystem")
-    local template_root = skynet.getenv("template_root") or "../server_template/"
-    local handle = native.spawn(assert(filesystem.realpath(template_root .. "bin/process_launcher")), ".",
+    local template_root = skynet.getenv("template_root")
+    local handle = native.spawn(template_root .. "bin/process_launcher", ".",
         { "/bin/sh", template_root .. "deploy/console.sh", command, tostring(config.control_port) },
-        { "PATH=" .. config.command_path, "LC_ALL=C" }, false)
+        { "PATH=/usr/bin:/bin", "LC_ALL=C" }, false)
     local output, readers, ids = {}, 0, {}
     local function attach(fd)
         if not fd then return end

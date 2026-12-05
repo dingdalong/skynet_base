@@ -1,6 +1,7 @@
-root = root or "./"
+root = "./"
+common_root = "../../common/"
+-- 业务节点指定同级模板目录，模板自己的测试直接从模板目录启动。
 template_root = template_root or root
-common_root = common_root or "../../common/"
 skynet_root = template_root .. "3rd/skynet/"
 
 preload = template_root .. "src/lualib/base/preload.lua"

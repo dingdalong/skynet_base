@@ -2,11 +2,9 @@ local Loader = {}
 
 ---@class server.RuntimeConfig
 ---@field control_port integer
----@field root string 项目根目录
 ---@field template_root string 模板根目录
 ---@field skynet_root string Skynet 根目录
 ---@field file_control boolean?
----@field executable_search_path string?
 
 ---@class server.DatabaseConfig
 ---@field host string
@@ -119,22 +117,16 @@ end
 ---@return table
 function Loader.defaults()
     local skynet = require("skynet")
-    local common_root = skynet.getenv("common_root") or "../../common/"
-    local root = skynet.getenv("root") or "./"
-    local template_root = skynet.getenv("template_root") or root
     return {
         worker_thread = tonumber(skynet.getenv("thread")),
         runtime = {
             control_port = 18000,
-            root = root,
-            template_root = template_root,
-            skynet_root = skynet.getenv("skynet_root") or template_root .. "3rd/skynet/",
+            template_root = skynet.getenv("template_root"),
+            skynet_root = skynet.getenv("skynet_root"),
             file_control = os.getenv("NODE_CONTROL_FILES") == "1",
-            executable_search_path = (os.getenv("PATH") or "")
-                .. ":/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
         },
         protocol = {
-            agent_gateway_schema_dir = common_root .. "proto",
+            agent_gateway_schema_dir = skynet.getenv("common_root") .. "proto",
         },
     }
 end
@@ -251,9 +243,6 @@ local function validate_template(config)
     end
     local runtime = Loader.table_field(config.runtime, "runtime")
     Loader.integer_field(runtime.control_port, "runtime.control_port", 1, 65535)
-    for _, key in ipairs({ "root", "template_root", "skynet_root" }) do
-        Loader.string_field(runtime[key], "runtime." .. key)
-    end
     if runtime.file_control ~= nil then
         Loader.boolean_field(runtime.file_control, "runtime.file_control")
     end

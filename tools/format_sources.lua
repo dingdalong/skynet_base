@@ -12,8 +12,7 @@ local function capture(command)
 end
 
 local root = capture("git rev-parse --show-toplevel"):gsub("[\r\n]+$", "")
-assert(root ~= "", "无法定位 Git 仓库根目录")
-local tools_dir = (arg[0] and arg[0]:match("^(.*)/[^/]+$")) or "server/server_template/tools"
+local tools_dir = root .. "/server/server_template/tools"
 
 local function read(path)
     local file <close> = assert(io.open(path, "rb"))

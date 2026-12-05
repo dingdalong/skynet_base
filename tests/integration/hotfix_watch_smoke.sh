@@ -2,8 +2,9 @@
 set -eu
 
 template_dir=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd)
-common_dir=$(CDPATH= cd -P "$template_dir/../../common" && pwd)
 temp_dir=$(mktemp -d)
+project="$temp_dir/server/project"
+template="$temp_dir/server/server_template"
 node_pid=
 node_log="$temp_dir/node.log"
 conflict_log="$temp_dir/conflict.log"
@@ -27,24 +28,20 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "$temp_dir/template" "$temp_dir/project/etc" "$temp_dir/project/src/lualib" "$temp_dir/project/src/service/watch_worker"
-cp -R "$template_dir/src" "$temp_dir/template/src"
-ln -s "$template_dir/3rd" "$temp_dir/template/3rd"
-ln -s "$template_dir/luaclib" "$temp_dir/template/luaclib"
-ln -s "$template_dir/bin" "$temp_dir/template/bin"
-ln -s "$template_dir/etc" "$temp_dir/template/etc"
-ln -s "$template_dir/deploy" "$temp_dir/template/deploy"
+mkdir -p "$template" "$project/etc" "$project/src/lualib" "$project/src/service/watch_worker"
+ln -s "$template_dir/../../common" "$temp_dir/common"
+cp -R "$template_dir/src" "$template/src"
+for entry in 3rd luaclib bin etc deploy; do
+    ln -s "$template_dir/$entry" "$template/$entry"
+done
 
-cat >"$temp_dir/project/etc/config" <<EOF
-root = "./"
-template_root = "../template/"
-common_root = "$common_dir/"
+cat >"$project/etc/config" <<'EOF'
+template_root = "../server_template/"
 thread = 2
-start = "main"
-include "../../template/etc/config.path"
+include "../../server_template/etc/config.path"
 EOF
 
-cat >"$temp_dir/project/src/lualib/watch_helper.lua" <<'EOF'
+cat >"$project/src/lualib/watch_helper.lua" <<'EOF'
 local M = {}
 
 function M.tag()
@@ -54,7 +51,7 @@ end
 return M
 EOF
 
-cat >"$temp_dir/project/src/service/watch_worker/init.lua" <<'EOF'
+cat >"$project/src/service/watch_worker/init.lua" <<'EOF'
 local class = require("class")
 local watch_helper = require("watch_helper")
 
@@ -79,10 +76,10 @@ end
 return Worker
 EOF
 
-cat >"$temp_dir/project/src/main.lua" <<EOF
+cat >"$project/src/main.lua" <<EOF
 package.loaded["etc.cfg"] = {
     channel = "develop",
-    runtime = { control_port = $port, root = "./", template_root = "../template/" },
+    runtime = { control_port = $port, template_root = "../server_template/" },
 }
 local node = require("node")
 
@@ -92,10 +89,10 @@ end)
 EOF
 
 # 1. 验证项目与模板模块名冲突时节点启动失败
-mkdir -p "$temp_dir/project/src/lualib/network"
-printf 'return {}\n' >"$temp_dir/project/src/lualib/network/frame.lua"
+mkdir -p "$project/src/lualib/network"
+printf 'return {}\n' >"$project/src/lualib/network/frame.lua"
 conflict_status=0
-(cd "$temp_dir/project" && ../template/3rd/skynet/skynet etc/config) >"$conflict_log" 2>&1 || conflict_status=$?
+(cd "$project" && ../server_template/3rd/skynet/skynet etc/config) >"$conflict_log" 2>&1 || conflict_status=$?
 if [ "$conflict_status" -eq 0 ]; then
     printf '%s\n' "热修模块名冲突时节点必须启动失败" >&2
     exit 1
@@ -104,16 +101,16 @@ grep -Fq "热修模块名冲突" "$conflict_log" || {
     printf '%s\n' "缺少模块名冲突报错日志" >&2
     exit 1
 }
-rm -rf "$temp_dir/project/src/lualib/network"
+rm -rf "$project/src/lualib/network"
 
 # 2. 启动双根监听节点并运行探针
-(cd "$temp_dir/project" && ../template/3rd/skynet/skynet etc/config) >"$node_log" 2>&1 &
+(cd "$project" && ../server_template/3rd/skynet/skynet etc/config) >"$node_log" 2>&1 &
 node_pid=$!
 
 output=$(
     cd "$template_dir"
-    HOTFIX_WATCH_PROJECT_ROOT="$temp_dir/project" \
-    HOTFIX_WATCH_TEMPLATE_ROOT="$temp_dir/template" \
+    HOTFIX_WATCH_PROJECT_ROOT="$project" \
+    HOTFIX_WATCH_TEMPLATE_ROOT="$template" \
     HOTFIX_WATCH_LOG="$node_log" \
     HOTFIX_WATCH_CONTROL_PORT="$port" \
         3rd/skynet/skynet tests/integration/hotfix_watch_probe.config 2>&1

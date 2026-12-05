@@ -98,25 +98,11 @@ local function sorted_names(set)
     return names
 end
 
----@param base string
----@return string
-local function src_dir(base)
-    local trimmed = base:gsub("/+$", "")
-    if trimmed == "" or trimmed == "." then
-        return "src"
-    end
-    return trimmed:gsub("^%./", "") .. "/src"
-end
-
 ---@return string[]
 local function default_roots()
-    local runtime = require("etc.cfg").runtime
-    local project_src = src_dir(runtime.root)
-    local template_src = src_dir(runtime.template_root)
-    if project_src == template_src then
-        return { project_src }
-    end
-    return { project_src, template_src }
+    local template_root = require("etc.cfg").runtime.template_root
+    if template_root == "./" then return { "src" } end
+    return { "src", template_root .. "src" }
 end
 
 ---@param node base.Node
