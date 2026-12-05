@@ -43,7 +43,9 @@ dev-image: check-submodules
 formatter-image: check-submodules
 	@cd "$(REPOSITORY)" && $(DOCKER_BUILD) --target formatter -t "$(FORMAT_IMAGE)" .
 
-test-native: dev-image
+DEV_IMAGE_DEP ?= dev-image
+
+test-native: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" make -f toolchain.mk test-native
 
 test: test-native
@@ -54,22 +56,23 @@ test: test-native
 			--helper=src/lualib/base/preload.lua tests/unit \
 	'
 
-test-protobuf-shared: dev-image
+test-protobuf-shared: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/protobuf_shared_smoke.sh
 
-test-probe-support: dev-image
+test-probe-support: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/probe_support_smoke.sh
 
-test-hotfix-runtime: dev-image
+test-hotfix-runtime: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/hotfix_runtime_smoke.sh
 
-test-service-runtime: dev-image
+test-service-runtime: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/service_runtime_smoke.sh
 
-test-shutdown-runtime: dev-image
+test-shutdown-runtime: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/shutdown_runtime_smoke.sh
 
-test-hotfix-watch: dev-image
+test-hotfix-watch: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/hotfix_watch_smoke.sh
 
-test-integration: test-protobuf-shared test-probe-support test-hotfix-runtime test-service-runtime test-shutdown-runtime test-hotfix-watch
+test-integration: $(DEV_IMAGE_DEP)
+	@$(MAKE) DEV_IMAGE_DEP= test-protobuf-shared test-probe-support test-hotfix-runtime test-service-runtime test-shutdown-runtime test-hotfix-watch

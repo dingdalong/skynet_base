@@ -1,8 +1,9 @@
-local file = require("file")
+local lfs = require("lfs")
 local pb = require("pb")
 local pb_unsafe = require("pb.unsafe")
 
 ---@param schema_directory string
+---@param entry string?
 local function load_proto(schema_directory, entry)
     local protoc = require("protoc").new()
     protoc.include_imports = true
@@ -10,23 +11,11 @@ local function load_proto(schema_directory, entry)
     protoc:loadfile(entry or "schema.proto")
 end
 
----@param pb_path string
-local function load_pb(pb_path)
-    local loaded, load_error = pb.loadfile(pb_path)
-    if not loaded then
-        error(string.format(
-            "加载 protobuf schema 失败 path=%s: %s",
-            pb_path,
-            tostring(load_error)
-        ), 0)
-    end
-end
-
 local M = {}
 
----加载 protobuf schema。
----优先加载预编译的 `pb.bytes`，源码入口为 `schema.proto`。
+---加载 protobuf schema，源码入口默认为 `schema.proto`。
 ---@param schema_directory string protobuf schema 目录
+---@param entry string?
 ---@return true
 function M.load(schema_directory, entry)
     pb_unsafe.use("local")
@@ -34,14 +23,8 @@ function M.load(schema_directory, entry)
         type(schema_directory) == "string" and schema_directory ~= "",
         "protobuf schema 目录不能为空"
     )
-    if not file.is_directory(schema_directory) then
+    if lfs.attributes(schema_directory, "mode") ~= "directory" then
         error("protobuf schema 目录不存在: " .. schema_directory, 2)
-    end
-
-    local pb_path = schema_directory .. "/pb.bytes"
-    if not entry and file.is_file(pb_path) then
-        load_pb(pb_path)
-        return true
     end
 
     local loaded, load_error = pcall(load_proto, schema_directory, entry)

@@ -6,29 +6,46 @@ temp_dir=$(mktemp -d)
 project="$temp_dir/server/project"
 template="$temp_dir/server/server_template"
 node_pid=
+peer_pid=
 node_log="$temp_dir/node.log"
+peer_log="$temp_dir/peer.log"
 conflict_log="$temp_dir/conflict.log"
 port=${HOTFIX_WATCH_CONTROL_PORT:-18009}
+peer_port=$((port + 1))
 
 cleanup() {
     result=$?
     if [ "$result" -ne 0 ]; then
-        if [ -f "$conflict_log" ]; then
-            cat "$conflict_log" >&2
-        fi
-        if [ -f "$node_log" ]; then
-            cat "$node_log" >&2
-        fi
+        for log in "$conflict_log" "$node_log" "$peer_log"; do
+            if [ -f "$log" ]; then cat "$log" >&2; fi
+        done
     fi
-    if [ -n "$node_pid" ]; then
-        kill "$node_pid" 2>/dev/null || true
-        wait "$node_pid" 2>/dev/null || true
-    fi
+    for pid in "$node_pid" "$peer_pid"; do
+        if [ -n "$pid" ]; then
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
     rm -rf "$temp_dir"
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "$template" "$project/etc" "$project/src/lualib" "$project/src/service/watch_worker"
+wait_file() {
+    target_pid=$1
+    target_file=$2
+    attempt=0
+    until [ -f "$target_file" ]; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 100 ] || ! kill -0 "$target_pid" 2>/dev/null; then
+            printf '等待节点写出 %s 超时\n' "$target_file" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+}
+
+mkdir -p "$template" "$project/etc" "$project/src/lualib" "$project/src/service/watch_worker" \
+    "$temp_dir/ctrl-main" "$temp_dir/ctrl-peer"
 ln -s "$template_dir/../../common" "$temp_dir/common"
 cp -R "$template_dir/src" "$template/src"
 for entry in 3rd luaclib bin etc deploy; do
@@ -56,7 +73,7 @@ local class = require("class")
 local watch_helper = require("watch_helper")
 
 local Worker = class()
-Worker.commands = { call = "call" }
+Worker.commands = { call = true }
 
 function Worker:ctor()
     self.count = 0
@@ -76,10 +93,13 @@ end
 return Worker
 EOF
 
-cat >"$project/src/main.lua" <<EOF
+cat >"$project/src/main.lua" <<'EOF'
 package.loaded["etc.cfg"] = {
-    channel = "develop",
-    runtime = { control_port = $port, template_root = "../server_template/" },
+    runtime = {
+        control_dir = os.getenv("NODE_CONTROL_DIR") or "/tmp",
+        debug_console_port = tonumber(os.getenv("SKYNET_DEBUG_CONSOLE_PORT") or ""),
+        template_root = "../server_template/",
+    },
 }
 local node = require("node")
 
@@ -88,29 +108,39 @@ node.init(function(instance)
 end)
 EOF
 
-# 1. 验证项目与模板模块名冲突时节点启动失败
+# 1. 验证构建期 check_modules.lua 拦截项目与模板模块名冲突
 mkdir -p "$project/src/lualib/network"
 printf 'return {}\n' >"$project/src/lualib/network/frame.lua"
 conflict_status=0
-(cd "$project" && ../server_template/3rd/skynet/skynet etc/config) >"$conflict_log" 2>&1 || conflict_status=$?
+(cd "$project" && ../server_template/bin/lua ../server_template/deploy/check_modules.lua) \
+    >"$conflict_log" 2>&1 || conflict_status=$?
 if [ "$conflict_status" -eq 0 ]; then
-    printf '%s\n' "热修模块名冲突时节点必须启动失败" >&2
+    printf '%s\n' "模块名冲突时 check_modules.lua 必须报错" >&2
     exit 1
 fi
-grep -Fq "热修模块名冲突" "$conflict_log" || {
-    printf '%s\n' "缺少模块名冲突报错日志" >&2
+grep -Fq "模块名冲突" "$conflict_log" || {
+    printf '%s\n' "缺少模块名冲突报错信息" >&2
     exit 1
 }
 rm -rf "$project/src/lualib/network"
+(cd "$project" && ../server_template/bin/lua ../server_template/deploy/check_modules.lua)
 
-# 2. 启动双根监听节点并运行探针
-(cd "$project" && ../server_template/3rd/skynet/skynet etc/config) >"$node_log" 2>&1 &
+# 2. 同容器启动两个使用独立 NODE_CONTROL_DIR 的节点，验证热修全路径与控制目录隔离
+(cd "$project" && NODE_CONTROL_DIR="$temp_dir/ctrl-main" SKYNET_DEBUG_CONSOLE_PORT="$port" \
+    ../server_template/3rd/skynet/skynet etc/config) >"$node_log" 2>&1 &
 node_pid=$!
+(cd "$project" && NODE_CONTROL_DIR="$temp_dir/ctrl-peer" SKYNET_DEBUG_CONSOLE_PORT="$peer_port" \
+    ../server_template/3rd/skynet/skynet etc/config) >"$peer_log" 2>&1 &
+peer_pid=$!
+
+wait_file "$node_pid" "$temp_dir/ctrl-main/skynet-ready"
+wait_file "$peer_pid" "$temp_dir/ctrl-peer/skynet-ready"
 
 output=$(
     cd "$template_dir"
     HOTFIX_WATCH_PROJECT_ROOT="$project" \
     HOTFIX_WATCH_TEMPLATE_ROOT="$template" \
+    HOTFIX_WATCH_CONTROL_DIR="$temp_dir/ctrl-main" \
     HOTFIX_WATCH_LOG="$node_log" \
     HOTFIX_WATCH_CONTROL_PORT="$port" \
         3rd/skynet/skynet tests/integration/hotfix_watch_probe.config 2>&1
@@ -123,87 +153,27 @@ printf '%s\n' "$output" | grep -q HOTFIX_WATCH_OK || {
     exit 1
 }
 
-"$template_dir/deploy/console.sh" stop "$port" >/dev/null
+# 停止主节点只影响 ctrl-main，不干扰使用 ctrl-peer 的另一个节点
+touch "$temp_dir/ctrl-main/skynet-stop"
 status=0
 wait "$node_pid" || status=$?
 node_pid=
 if [ "$status" -ne 0 ]; then
-    printf 'hotfix_watch 节点关服退出码异常: %s\n' "$status" >&2
+    printf '主节点关服退出码异常: %s\n' "$status" >&2
     exit 1
 fi
-
-# 3. 控制文件模式的容器节点只记录基线，按请求文件热修
-wait_node_file() {
-    attempt=0
-    until [ -f "$1" ]; do
-        attempt=$((attempt + 1))
-        if [ "$attempt" -ge 100 ] || ! kill -0 "$node_pid" 2>/dev/null; then
-            printf '等待节点写出 %s 超时\n' "$1" >&2
-            exit 1
-        fi
-        sleep 0.1
-    done
-}
-request_hotfix() {
-    rm -f /tmp/skynet-hotfix-result
-    printf '%s\n' "$@" >/tmp/skynet-hotfix.tmp
-    mv /tmp/skynet-hotfix.tmp /tmp/skynet-hotfix
-    wait_node_file /tmp/skynet-hotfix-result
-    cat /tmp/skynet-hotfix-result
-}
-expect_result() {
-    [ "$1" = "$2" ] || {
-        printf '热修请求结果不符\n期望:\n%s\n实际:\n%s\n' "$2" "$1" >&2
-        exit 1
-    }
-}
-
-cat >"$project/src/main.lua" <<'EOF'
-package.loaded["etc.cfg"] = {
-    channel = "release",
-    runtime = { file_control = true, template_root = "../server_template/" },
-}
-local node = require("node")
-
-node.init(function(instance)
-    instance:launch("watch_worker", 2)
-end)
-EOF
-: >"$node_log"
-rm -f /tmp/skynet-ready
-(cd "$project" && ../server_template/3rd/skynet/skynet etc/config) >"$node_log" 2>&1 &
-node_pid=$!
-wait_node_file /tmp/skynet-ready
-grep -Fq "等待热修请求" "$node_log" || { printf '%s\n' "容器节点未记录源码基线" >&2; exit 1; }
-
-worker="$project/src/service/watch_worker/init.lua"
-{ printf '%s\n' '-- 请求文件热修'; cat "$worker"; } >"$worker.tmp"
-mv "$worker.tmp" "$worker"
-sleep 1
-grep -Fq "[hotfix_watch] reload" "$node_log" && { printf '%s\n' "非开发渠道不应自动热修" >&2; exit 1; }
-result=$(request_hotfix token-1 src/service/watch_worker/init.lua)
-expect_result "$result" "token-1
-ok
-已生效 files=src/service/watch_worker/init.lua"
-grep -Fq "[hotfix_watch] reload 已更新 files=src/service/watch_worker/init.lua" "$node_log" || {
-    printf '%s\n' "请求热修未更新服务" >&2
+kill -0 "$peer_pid" 2>/dev/null || {
+    printf '%s\n' "停止主节点误影响了独立控制目录的伴随节点" >&2
     exit 1
 }
-result=$(request_hotfix token-2 src/service/watch_worker/init.lua)
-expect_result "$result" "token-2
-ok
-已生效 files=src/service/watch_worker/init.lua"
-result=$(request_hotfix token-3 src/main.lua)
-expect_result "$result" "token-3
-rejected
-不支持热修 files=src/main.lua"
+"$template_dir/deploy/console.sh" status "$peer_port" >/dev/null
 
-touch /tmp/skynet-stop
-status=0
-wait "$node_pid" || status=$?
-node_pid=
-if [ "$status" -ne 0 ]; then
-    printf '容器节点关服退出码异常: %s\n' "$status" >&2
+touch "$temp_dir/ctrl-peer/skynet-stop"
+peer_status=0
+wait "$peer_pid" || peer_status=$?
+peer_pid=
+if [ "$peer_status" -ne 0 ]; then
+    printf '伴随节点关服退出码异常: %s\n' "$peer_status" >&2
     exit 1
 fi
-printf '%s\n' '自动热修双根监听、冲突拒绝、预检查、失败恢复与请求文件热修测试通过'
+printf '%s\n' '构建期模块冲突校验、请求文件热修（成功/预检拦截/运行失败回滚）与多节点控制目录隔离测试通过'

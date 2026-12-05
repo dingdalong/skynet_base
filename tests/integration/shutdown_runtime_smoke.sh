@@ -14,7 +14,7 @@ cleanup() {
         cat "$runtime_log" >&2
     fi
     if [ -n "$runtime_pid" ]; then
-        kill "$runtime_pid" 2>/dev/null || true
+        kill -KILL "$runtime_pid" 2>/dev/null || true
         wait "$runtime_pid" 2>/dev/null || true
     fi
     rm -rf "$temp_dir"
@@ -37,9 +37,27 @@ wait_for_marker() {
     exit 1
 }
 
-for mode in normal in_flight failure prepare_slow prepare_fail slow_close startup_slow startup_wait force_ready closing_wait; do
+wait_for_file() {
+    attempt=0
+    while [ "$attempt" -lt 200 ]; do
+        if [ -f "$1" ]; then
+            return
+        fi
+        if ! kill -0 "$runtime_pid" 2>/dev/null; then
+            break
+        fi
+        attempt=$((attempt + 1))
+        sleep 0.05
+    done
+    printf 'shutdown mode=%s 未写出控制文件: %s\n' "$mode" "$1" >&2
+    exit 1
+}
+
+for mode in normal in_flight failure close_slow slow_close startup_slow file_stop startup_wait closing_wait; do
     runtime_log="$temp_dir/$mode.log"
-    SHUTDOWN_TEST_MODE="$mode" SHUTDOWN_TEST_CONTROL_PORT="$port" \
+    control_dir="$temp_dir/ctrl-$mode"
+    mkdir -p "$control_dir"
+    SHUTDOWN_TEST_MODE="$mode" SHUTDOWN_TEST_CONTROL_PORT="$port" SHUTDOWN_TEST_CONTROL_DIR="$control_dir" \
         3rd/skynet/skynet tests/integration/shutdown_runtime.config >"$runtime_log" 2>&1 &
     runtime_pid=$!
     expected=0
@@ -47,37 +65,37 @@ for mode in normal in_flight failure prepare_slow prepare_fail slow_close startu
         startup_slow)
             wait_for_marker SHUTDOWN_FIXTURE_INIT_FINISHED
             wait_for_marker '启动完成'
+            wait_for_file "$control_dir/skynet-ready"
             ./deploy/console.sh stop "$port" >"$temp_dir/control.log"
+            grep -q '<CMD OK>' "$temp_dir/control.log"
+            expected=0
+            ;;
+        file_stop)
+            wait_for_marker SHUTDOWN_FIXTURE_READY
+            wait_for_file "$control_dir/skynet-ready"
+            touch "$control_dir/skynet-stop"
             expected=0
             ;;
         startup_wait)
             wait_for_marker SHUTDOWN_FIXTURE_INIT_WAITING
             ./deploy/console.sh status "$port" >"$temp_dir/status.log"
             grep -q initializing "$temp_dir/status.log"
-            ./deploy/console.sh force-stop "$port" >"$temp_dir/control.log"
-            expected=1
-            ;;
-        force_ready)
-            wait_for_marker SHUTDOWN_FIXTURE_READY
-            ./deploy/console.sh force-stop "$port" >"$temp_dir/control.log"
-            expected=1
+            kill -KILL "$runtime_pid"
+            expected=137
             ;;
         closing_wait)
             wait_for_marker SHUTDOWN_FIXTURE_READY
             ./deploy/console.sh stop "$port" >"$temp_dir/stop.log"
             ./deploy/console.sh stop "$port" >"$temp_dir/repeated-stop.log"
+            grep -q '<CMD OK>' "$temp_dir/stop.log"
+            grep -q '<CMD OK>' "$temp_dir/repeated-stop.log"
             wait_for_marker SHUTDOWN_FIXTURE_CLOSE_WAITING
-            ./deploy/console.sh force-stop "$port" >"$temp_dir/control.log"
-            expected=1
-            ;;
-    esac
-    case "$mode" in
-        startup_slow|startup_wait|force_ready|closing_wait)
-            grep -q '<CMD OK>' "$temp_dir/control.log"
+            kill -KILL "$runtime_pid"
+            expected=137
             ;;
         *)
             wait_for_marker "SHUTDOWN_FIXTURE_FINISHED $mode"
-            if [ "$mode" = failure ] || [ "$mode" = prepare_fail ]; then expected=1; fi
+            if [ "$mode" = failure ]; then expected=1; fi
             ;;
     esac
     attempt=0
@@ -97,4 +115,4 @@ for mode in normal in_flight failure prepare_slow prepare_fail slow_close startu
         exit 1
     fi
 done
-printf '%s\n' 'Skynet 无超时启动与关闭、prepare_close、清理失败和显式强制关闭测试通过'
+printf '%s\n' 'Skynet 无超时启动与单阶段关闭、closing_commands、控制文件关服与强杀测试通过'

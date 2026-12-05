@@ -1,10 +1,10 @@
 local Loader = {}
 
 ---@class server.RuntimeConfig
----@field control_port integer
+---@field control_dir string 控制文件目录
+---@field debug_console_port integer? 调试控制台端口（可选）
 ---@field template_root string 模板根目录
 ---@field skynet_root string Skynet 根目录
----@field file_control boolean?
 
 ---@class server.DatabaseConfig
 ---@field host string
@@ -17,7 +17,6 @@ local Loader = {}
 
 ---@class server.ClusterExposedRule
 ---@field commands table<string, boolean>
----@field require_app_key boolean?
 
 ---@class server.ClusterConfig
 ---@field port integer?
@@ -33,11 +32,30 @@ local Loader = {}
 
 ---@class server.TemplateConfig
 ---@field runtime server.RuntimeConfig
----@field channel string
 ---@field worker_thread integer
 ---@field protocol { agent_gateway_schema_dir: string }
 ---@field database server.DatabaseConfig?
 ---@field cluster server.ClusterConfig?
+
+---@param name string
+---@return string?
+function Loader.env(name)
+    local value = os.getenv(name)
+    if value == nil or value == "" then
+        return nil
+    end
+    return value
+end
+
+---@param name string
+---@return number|string|nil
+function Loader.env_number(name)
+    local raw = Loader.env(name)
+    if raw == nil then
+        return nil
+    end
+    return tonumber(raw) or raw
+end
 
 ---@param target table
 ---@param source table
@@ -120,10 +138,9 @@ function Loader.defaults()
     return {
         worker_thread = tonumber(skynet.getenv("thread")),
         runtime = {
-            control_port = 18000,
+            control_dir = "/tmp",
             template_root = skynet.getenv("template_root"),
             skynet_root = skynet.getenv("skynet_root"),
-            file_control = os.getenv("NODE_CONTROL_FILES") == "1",
         },
         protocol = {
             agent_gateway_schema_dir = skynet.getenv("common_root") .. "proto",
@@ -131,18 +148,48 @@ function Loader.defaults()
     }
 end
 
----从 MONGO_* 环境变量构造平台数据库连接配置。
+---读取模板级环境变量覆盖。
+---@return table
+function Loader.template_env()
+    local env = {}
+    local control_dir = Loader.env("NODE_CONTROL_DIR")
+    local debug_port = Loader.env_number("SKYNET_DEBUG_CONSOLE_PORT")
+    if control_dir or debug_port ~= nil then
+        env.runtime = {
+            control_dir = control_dir,
+            debug_console_port = debug_port,
+        }
+    end
+    return env
+end
+
+---构造平台数据库默认配置。
 ---@param service_name string?
 ---@return server.DatabaseConfig
 function Loader.mongo_database(service_name)
     return {
-        host = os.getenv("MONGO_HOST") or "127.0.0.1",
-        port = tonumber(os.getenv("MONGO_PORT") or "18083"),
+        host = "127.0.0.1",
+        port = 18083,
         name = "skynet_agent",
         authdb = "admin",
         username = "root",
-        password = os.getenv("MONGO_ROOT_PASSWORD"),
         service = service_name or "database.base",
+    }
+end
+
+---读取平台数据库环境变量覆盖。
+---@return table?
+function Loader.mongo_database_env()
+    local host = Loader.env("MONGO_HOST")
+    local port = Loader.env_number("MONGO_PORT")
+    local password = Loader.env("MONGO_ROOT_PASSWORD")
+    if not host and port == nil and not password then
+        return nil
+    end
+    return {
+        host = host,
+        port = port,
+        password = password,
     }
 end
 
@@ -151,7 +198,7 @@ end
 ---@param required boolean?
 ---@return server.DatabaseConfig?
 function Loader.app_database(service_name, required)
-    local settings = os.getenv("APP_DATABASE_CONFIG")
+    local settings = Loader.env("APP_DATABASE_CONFIG")
     assert(settings or not required, "业务节点缺少应用数据库连接配置")
     if not settings then
         return nil
@@ -163,25 +210,73 @@ function Loader.app_database(service_name, required)
     return assigned
 end
 
----读取应用节点公共环境变量。
+---构造应用节点默认配置段。
 ---@return table
 function Loader.application_defaults()
+    return {}
+end
+
+---读取应用节点环境变量覆盖。
+---@return table?
+function Loader.application_env()
+    local id = Loader.env("APP_ID")
+    local schema = Loader.env("APP_SCHEMA")
+    local instances = Loader.env_number("APP_INSTANCES")
+    local key = Loader.env("APP_REGISTRATION_KEY")
+    if not id and not schema and instances == nil and not key then
+        return nil
+    end
     return {
-        id = os.getenv("APP_ID"),
-        schema = os.getenv("APP_SCHEMA"),
-        instances = tonumber(os.getenv("APP_INSTANCES") or ""),
-        key = os.getenv("APP_REGISTRATION_KEY"),
+        id = id,
+        schema = schema,
+        instances = instances,
+        key = key,
+    }
+end
+
+---构造应用节点共享集群默认配置。
+---@return server.ClusterConfig
+function Loader.app_cluster()
+    return {
+        port = 0,
+        peers = {
+            center = "127.0.0.1:18081",
+        },
+        exposed = {
+            [".app_endpoint"] = {
+                commands = {
+                    hello = true,
+                    request = true,
+                    disconnect = true,
+                    events = true,
+                    drain = true,
+                    finish = true,
+                },
+            },
+        },
+    }
+end
+
+---读取应用节点共享集群环境变量覆盖。
+---@return table?
+function Loader.app_cluster_env()
+    local center_port = Loader.env("APP_CENTER_PORT")
+    if not center_port then
+        return nil
+    end
+    return {
+        peers = {
+            center = "127.0.0.1:" .. center_port,
+        },
     }
 end
 
 ---规范化并校验应用节点公共配置段。
 ---@param config table
----@param common table
-function Loader.normalize_application(config, common)
+function Loader.normalize_application(config)
     local app = Loader.table_field(config.application or {}, "application")
     config.application = app
-    local common_app = type(common.application) == "table" and common.application or {}
-    app.instances = common_app.instances or app.instances or config.worker_thread
+    app.instances = app.instances or config.worker_thread
 end
 
 ---@param config table
@@ -215,9 +310,6 @@ local function validate_cluster(cluster)
                 Loader.string_field(command, "cluster.exposed." .. service_name .. ".commands key")
                 Loader.boolean_field(allowed, "cluster.exposed." .. service_name .. ".commands." .. command)
             end
-            if entry.require_app_key ~= nil then
-                Loader.boolean_field(entry.require_app_key, "cluster.exposed." .. service_name .. ".require_app_key")
-            end
         end
     end
 end
@@ -225,7 +317,6 @@ end
 ---@param config server.TemplateConfig
 local function validate_template(config)
     Loader.integer_field(config.worker_thread, "worker_thread", 1, 32)
-    Loader.string_field(config.channel, "channel")
     if config.database ~= nil then
         local database = Loader.table_field(config.database, "database")
         Loader.string_field(database.host, "database.host")
@@ -242,9 +333,10 @@ local function validate_template(config)
         end
     end
     local runtime = Loader.table_field(config.runtime, "runtime")
-    Loader.integer_field(runtime.control_port, "runtime.control_port", 1, 65535)
-    if runtime.file_control ~= nil then
-        Loader.boolean_field(runtime.file_control, "runtime.file_control")
+    runtime.control_dir = Loader.safe_absolute_path(runtime.control_dir, "runtime.control_dir"):gsub("/+$", "")
+    assert(runtime.control_dir ~= "", "服务器配置 runtime.control_dir 不能是根目录")
+    if runtime.debug_console_port ~= nil then
+        Loader.integer_field(runtime.debug_console_port, "runtime.debug_console_port", 1, 65535)
     end
     local protocol = Loader.table_field(config.protocol, "protocol")
     Loader.string_field(protocol.agent_gateway_schema_dir, "protocol.agent_gateway_schema_dir")
@@ -253,22 +345,49 @@ local function validate_template(config)
     end
 end
 
----@param common table
----@param channel_config table
----@param channel_name string
----@param schema table|function?
+---@param path string?
 ---@return table
-function Loader.build(common, channel_config, channel_name, schema)
+local function load_override(path)
+    if not path then
+        return {}
+    end
+    local chunk, load_err = loadfile(path, "t")
+    if not chunk then
+        error(string.format("无法加载服务器覆盖配置 %s: %s", path, tostring(load_err)))
+    end
+    local ok, override = pcall(chunk)
+    if not ok then
+        error(string.format("无法执行服务器覆盖配置 %s: %s", path, tostring(override)))
+    end
+    assert(type(override) == "table", "服务器覆盖配置必须返回 table")
+    return override
+end
+
+---@param common table
+---@param override table?
+---@param schema table|function?
+---@param env table?
+---@return table
+function Loader.build(common, override, schema, env)
     assert(type(common) == "table", "服务器公共配置必须是 table")
-    assert(type(channel_config) == "table", "服务器渠道配置必须是 table")
+    if override ~= nil then
+        assert(type(override) == "table", "服务器覆盖配置必须是 table")
+    end
+    if env ~= nil then
+        assert(type(env) == "table", "服务器环境变量配置必须是 table")
+    end
 
     local config = table.deep_copy(common)
-    merge(config, channel_config)
-    config.channel = channel_name
+    if override then
+        merge(config, override)
+    end
+    if env then
+        merge(config, env)
+    end
     config.worker_thread = common.worker_thread
 
     if type(schema) == "table" and schema.normalize then
-        schema.normalize(config, common, channel_config)
+        schema.normalize(config)
     end
 
     validate_template(config)
@@ -284,27 +403,13 @@ end
 ---@param schema table|function?
 ---@return table
 function Loader.load(schema)
-    local channel_name = os.getenv("SKYNET_CFG_CHANNEL")
-    if not channel_name or channel_name == "" then
-        channel_name = "develop"
-    end
-    if not channel_name:match("^[%a][%w_]*$") then
-        error("SKYNET_CFG_CHANNEL 只能包含字母、数字和下划线，且必须以字母开头")
-    end
-
     local common = require("etc.cfg.common")
-    local loaded, channel_config = pcall(require, "etc.cfg.channel." .. channel_name)
-    if not loaded then
-        error(
-            string.format(
-                "无法加载服务器渠道配置 %s: %s",
-                channel_name,
-                tostring(channel_config)
-            )
-        )
+    local override = load_override(Loader.env("SKYNET_CFG_OVERRIDE"))
+    local env = Loader.template_env()
+    if type(schema) == "table" and schema.env then
+        merge(env, schema.env(Loader))
     end
-
-    return Loader.build(common, channel_config, channel_name, schema)
+    return Loader.build(common, override, schema, env)
 end
 
 return Loader

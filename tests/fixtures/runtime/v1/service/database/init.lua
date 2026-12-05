@@ -4,7 +4,7 @@ local Base = require("database.base")
 local Database = setmetatable(class(), { __index = Base })
 
 Database.commands = setmetatable({
-    project_tag = "project_tag",
+    project_tag = true,
 }, { __index = Base.commands })
 
 function Database:init()

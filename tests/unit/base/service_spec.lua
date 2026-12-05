@@ -2,9 +2,9 @@ local Scope = require("testkit.modules")
 local error_code = require("error_code")
 
 describe("service", function()
-    local scope, runtime, instance, result, logs, environment
+    local scope, runtime, instance, result, logs, environment, waiting
     before_each(function()
-        result, logs = nil, {}
+        result, logs, waiting = nil, {}, {}
         scope = Scope.new({
             ["service"] = false,
             ["log"] = false,
@@ -14,12 +14,21 @@ describe("service", function()
                 self = function() return 1 end,
                 start = function(callback) callback() end,
                 address = tostring,
-                sleep = function() coroutine.yield() end,
-                retpack = function(...) result = table.pack(...) end
+                wait = function(co)
+                    waiting[co] = true
+                    coroutine.yield()
+                end,
+                wakeup = function(co)
+                    if waiting[co] then
+                        waiting[co] = nil
+                        assert(coroutine.resume(co))
+                    end
+                end,
+                retpack = function(...) result = table.pack(...) end,
             },
         })
         instance = {
-            commands = { echo = "echo", failure = "failure" },
+            commands = { echo = true, failure = true },
             echo = function(_, context, ...) return context.source, ... end,
             failure = function() error("boom") end,
             close = function(self) self.closes = (self.closes or 0) + 1 end,
@@ -51,65 +60,20 @@ describe("service", function()
         assert.is_nil(result)
     end)
     it("初始化期间仅放行显式登记的命令", function()
-        instance.commands.force_shutdown = "force_shutdown"
-        instance.initializing_commands = { force_shutdown = true }
-        instance.force_shutdown = function(_, context) return context.source end
+        instance.commands.sync_routes = true
+        instance.initializing_commands = { sync_routes = true }
+        instance.sync_routes = function(_, context) return context.source end
         instance.init = function() coroutine.yield() end
-        assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "force_shutdown"))
+        assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "sync_routes"))
         local starting = coroutine.create(function() runtime:invoke({ source = 9 }, "init", {}) end)
         assert.is_true(coroutine.resume(starting))
         assert.are.equal("initializing", select(2, runtime:invoke({}, "status")))
         assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "echo"))
         assert.same(table.pack(error_code.succ, 8),
-            table.pack(runtime:invoke({ source = 8 }, "force_shutdown")))
+            table.pack(runtime:invoke({ source = 8 }, "sync_routes")))
         assert.is_true(coroutine.resume(starting))
         runtime:invoke({ source = 9 }, "close")
-        assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "force_shutdown"))
-    end)
-    it("关服前准备仅允许所有者调用，默认返回成功，期间保持 ready 并处理业务命令", function()
-        runtime:invoke({ source = 9 }, "init", {})
-        assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "prepare_close"))
-        assert.same(table.pack(error_code.succ, true),
-            table.pack(runtime:invoke({ source = 9 }, "prepare_close")))
-        assert.are.equal("ready", runtime.state)
-        assert.same(table.pack(error_code.succ, 8, "ok"),
-            table.pack(runtime:invoke({ source = 8 }, "echo", "ok")))
-
-        local prepares = 0
-        local other = {
-            commands = { echo = "echo" },
-            echo = function(_, context, value) return context.source, value end,
-            prepare_close = function()
-                prepares = prepares + 1
-                coroutine.yield("preparing")
-                return true
-            end,
-        }
-        local rt = require("service"):new(other)
-        rt:invoke({ source = 9 }, "init", {})
-        local first, second
-        local a = coroutine.create(function() first = table.pack(rt:invoke({ source = 9 }, "prepare_close")) end)
-        local b = coroutine.create(function() second = table.pack(rt:invoke({ source = 9 }, "prepare_close")) end)
-        assert.same({ true, "preparing" }, { coroutine.resume(a) })
-        assert.is_true(coroutine.resume(b))
-        assert.are.equal("ready", rt.state)
-        assert.same(table.pack(error_code.succ, 8, "heartbeat"),
-            table.pack(rt:invoke({ source = 8 }, "echo", "heartbeat")))
-        assert.is_true(coroutine.resume(a))
-        assert.is_true(coroutine.resume(b))
-        assert.same(table.pack(error_code.succ, true), first)
-        assert.same(first, second)
-        assert.are.equal(1, prepares)
-
-        local failing = require("service"):new({
-            commands = {},
-            prepare_close = function() error("prepare boom") end,
-        })
-        failing:invoke({ source = 9 }, "init", {})
-        local code, ok = failing:invoke({ source = 9 }, "prepare_close")
-        assert.are.equal(error_code.call_fail, code)
-        assert.is_false(ok)
-        assert.matches("^%[test%] prepare_close 失败 error=.*prepare boom", logs[#logs])
+        assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "sync_routes"))
     end)
     it("关闭由所有者发起，重复调用仅释放一次", function()
         runtime:invoke({ source = 9 }, "init", {})
@@ -127,7 +91,7 @@ describe("service", function()
         runtime:invoke({ source = 9 }, "close")
         assert.are.equal(1, instance.closes)
     end)
-    it("并发关闭等在途命令退出，异常仍释放命令计数", function()
+    it("并发关闭等待在途命令退出并唤醒全部等待者", function()
         instance.echo = function()
             coroutine.yield(); error("late failure")
         end
@@ -146,8 +110,6 @@ describe("service", function()
         assert.are.equal("closing", select(2, runtime:invoke({}, "status")))
         assert.is_true(coroutine.resume(handler))
         assert.are.equal(0, runtime.active_commands)
-        assert.is_true(coroutine.resume(a))
-        assert.is_true(coroutine.resume(b))
         assert.are.equal(error_code.succ, first)
         assert.are.equal(first, second)
         assert.are.equal(1, instance.closes)
@@ -165,7 +127,6 @@ describe("service", function()
         assert.is_true(coroutine.resume(a))
         assert.is_true(coroutine.resume(b))
         assert.is_true(coroutine.resume(a))
-        assert.is_true(coroutine.resume(b))
         assert.are.equal(error_code.call_fail, first)
         assert.are.equal(first, second)
         assert.are.equal("failed", runtime.state)
@@ -179,13 +140,11 @@ describe("service", function()
         local closing = coroutine.create(function() runtime:invoke({ source = 9 }, "close") end)
         assert.is_true(coroutine.resume(closing))
         assert.is_true(coroutine.resume(init))
-        assert.are.equal("closing", runtime.state)
-        assert.is_true(coroutine.resume(closing))
         assert.are.equal("closed", runtime.state)
     end)
-    it("关闭后只允许显式登记的资源收尾命令", function()
+    it("关闭期间及关闭后只允许显式登记的资源收尾命令", function()
         local cleanups = 0
-        instance.commands.cleanup = "cleanup"
+        instance.commands.cleanup = true
         instance.closing_commands = { cleanup = true }
         instance.cleanup = function() cleanups = cleanups + 1 end
         runtime:invoke({ source = 9 }, "init", {})

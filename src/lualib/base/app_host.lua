@@ -1,6 +1,4 @@
-local error_code = require("error_code")
 local frame = require("network.frame")
-local rpc = require("rpc")
 local protobuf = require("helper.protobuf")
 
 local AppHost = {}
@@ -17,10 +15,9 @@ function AppHost.start(after_workers)
         if after_workers then
             after_workers(node, workers)
         end
-        local endpoint = node:launch("app_endpoint", 1, { app = app.id, workers = workers }, ".app_endpoint")[1]
         local _, port = require("network.nodes").open(0)
         require("log").info("app", "listen", "app=%s endpoint=127.0.0.1:%d", app.id, port)
-        assert(rpc.call(endpoint, "announce", port) == error_code.succ)
+        node:launch("app_endpoint", 1, { app = app.id, workers = workers, port = port }, ".app_endpoint")
     end)
 end
 

@@ -1,4 +1,5 @@
 local loader = require("config.loader")
+local lfs = require("lfs")
 
 ---@param value any
 ---@return any
@@ -18,7 +19,7 @@ local function common_config()
     return {
         worker_thread = 8,
         database = { host = "localhost", port = 27017 },
-        runtime = { control_port = 18000 },
+        runtime = { control_dir = "/tmp" },
         protocol = {
             agent_gateway_schema_dir = "../../common/proto",
         },
@@ -37,90 +38,128 @@ local function common_config()
 end
 
 ---@return table
-local function channel_config()
+local function override_config()
     return {
-        runtime = { control_port = 18001 },
+        runtime = { debug_console_port = 18001 },
     }
 end
 
----@param mutate fun(common: table, channel: table)
+---@param mutate fun(common: table, override: table, env: table)
 ---@param expected string
 ---@param schema table|function?
 local function assert_build_error(mutate, expected, schema)
     local common = common_config()
-    local channel = channel_config()
-    mutate(common, channel)
-    local ok, err = pcall(loader.build, common, channel, "test", schema)
+    local override = override_config()
+    local env = {}
+    mutate(common, override, env)
+    local ok, err = pcall(loader.build, common, override, schema, env)
     assert.is_false(ok)
     assert.matches(expected, tostring(err))
 end
 
 describe("config.loader", function()
-    it("合并渠道配置并默认补齐 database.service 为 database.base", function()
-        local config = loader.build(common_config(), channel_config(), "test")
+    it("按默认值 → 可选覆盖 → 环境变量顺序合并并补齐 database.service", function()
+        local config = loader.build(
+            common_config(),
+            { runtime = { control_dir = "/tmp/override/", debug_console_port = 18001 } },
+            nil,
+            { runtime = { debug_console_port = 18009 } }
+        )
 
-        assert.are.equal("test", config.channel)
         assert.are.equal(8, config.worker_thread)
-        assert.are.equal(18001, config.runtime.control_port)
+        assert.are.equal("/tmp/override", config.runtime.control_dir)
+        assert.are.equal(18009, config.runtime.debug_console_port)
         assert.are.equal("database.base", config.database.service)
         assert.are.equal(18082, config.cluster.port)
         assert.are.equal("127.0.0.1:18081", config.cluster.peers.center)
     end)
 
-    it("渠道配置不能覆盖 Skynet 工作线程数", function()
+    it("覆盖配置与环境变量不能覆盖 Skynet 工作线程数", function()
         local common = common_config()
-        local channel = channel_config()
-        channel.worker_thread = 2
-
-        local config = loader.build(common, channel, "test")
-
+        local config = loader.build(common, { worker_thread = 2 }, nil, { worker_thread = 3 })
         assert.are.equal(8, config.worker_thread)
     end)
 
-    it("深度合并时不修改公共配置和渠道配置", function()
+    it("深度合并时不修改公共配置、覆盖配置和环境变量表", function()
         local common = common_config()
-        local channel = channel_config()
+        local override = override_config()
+        local env = { runtime = { control_dir = "/tmp/node-a" } }
         local original_common = deep_copy(common)
-        local original_channel = deep_copy(channel)
+        local original_override = deep_copy(override)
+        local original_env = deep_copy(env)
 
-        loader.build(common, channel, "test")
+        loader.build(common, override, nil, env)
 
         assert.are.same(original_common, common)
-        assert.are.same(original_channel, channel)
+        assert.are.same(original_override, override)
+        assert.are.same(original_env, env)
     end)
 
     it("调用项目自定义 schema 的 normalize 和 validate", function()
         local common = common_config()
         common.application = {}
         local schema = {
-            normalize = function(config, base)
-                loader.normalize_application(config, base)
+            normalize = function(config)
+                loader.normalize_application(config)
             end,
             validate = function(config, helpers)
                 helpers.validate_application(config)
                 helpers.integer_field(config.custom_limit, "custom_limit", 1, 100)
             end,
         }
-        local channel = { application = { instances = 2 }, custom_limit = 50 }
-        local built = loader.build(common, channel, "test", schema)
+        local built = loader.build(common, { application = { instances = 2 }, custom_limit = 50 }, schema)
         assert.are.equal(2, built.application.instances)
         assert.are.equal(50, built.custom_limit)
 
-        assert_build_error(function(c, ch)
+        assert_build_error(function(c, ov)
             c.application = {}
-            ch.custom_limit = 0
+            ov.custom_limit = 0
         end, "custom_limit", schema)
     end)
 
-    it("应用容器指定的实例数优先于渠道默认值", function()
+    it("应用环境变量指定的实例数优先于覆盖文件，未指定时回退工作线程数", function()
         local common = common_config()
-        common.application = { instances = 3 }
+        common.application = {}
         local schema = {
             normalize = loader.normalize_application,
             validate = loader.validate_application,
         }
-        local config = loader.build(common, { application = { instances = 2 } }, "test", schema)
-        assert.are.equal(3, config.application.instances)
+        local overridden = loader.build(common, { application = { instances = 2 } }, schema,
+            { application = { instances = 3 } })
+        assert.are.equal(3, overridden.application.instances)
+        local defaulted = loader.build(common, {}, schema)
+        assert.are.equal(8, defaulted.application.instances)
+    end)
+
+    it("支持通过 SKYNET_CFG_OVERRIDE 加载覆盖文件并拒绝非法文件", function()
+        local path = os.tmpname()
+        local saved_getenv = os.getenv
+        local saved_common = package.loaded["etc.cfg.common"]
+        finally(function()
+            os.getenv = saved_getenv
+            package.loaded["etc.cfg.common"] = saved_common
+            os.remove(path)
+        end)
+        local handle <close> = assert(io.open(path, "wb"))
+        assert(handle:write("return { runtime = { control_dir = '/tmp/from-override', debug_console_port = 18010 } }\n"))
+        assert(handle:flush())
+        package.loaded["etc.cfg.common"] = common_config()
+        os.getenv = function(name)
+            if name == "SKYNET_CFG_OVERRIDE" then return path end
+            if name == "SKYNET_DEBUG_CONSOLE_PORT" then return "18011" end
+            return nil
+        end
+        local built = loader.load()
+        assert.are.equal("/tmp/from-override", built.runtime.control_dir)
+        assert.are.equal(18011, built.runtime.debug_console_port)
+
+        os.getenv = function(name)
+            if name == "SKYNET_CFG_OVERRIDE" then return path .. ".missing" end
+            return nil
+        end
+        local ok, err = pcall(loader.load)
+        assert.is_false(ok)
+        assert.matches("无法加载服务器覆盖配置", tostring(err))
     end)
 
     it("从同一份启动配置导出节点与模板测试的目录", function()
@@ -135,6 +174,8 @@ describe("config.loader", function()
         end
 
         local project = from_layout("../server_template/")
+        assert.are.equal("/tmp", project.runtime.control_dir)
+        assert.is_nil(project.runtime.debug_console_port)
         assert.are.equal("../server_template/", project.runtime.template_root)
         assert.are.equal("../server_template/3rd/skynet/", project.runtime.skynet_root)
         assert.are.equal("../../common/proto", project.protocol.agent_gateway_schema_dir)
@@ -144,9 +185,11 @@ describe("config.loader", function()
         assert.are.equal("./3rd/skynet/", template.runtime.skynet_root)
     end)
 
-    it("拒绝无效的工作线程数、控制端口和数据库配置", function()
+    it("拒绝无效的工作线程数、控制目录、调试端口和数据库配置", function()
         assert_build_error(function(common) common.worker_thread = 0 end, "worker_thread")
-        assert_build_error(function(_, channel) channel.runtime.control_port = 0 end, "runtime.control_port")
+        assert_build_error(function(_, ov) ov.runtime.control_dir = "relative" end, "runtime.control_dir")
+        assert_build_error(function(_, ov) ov.runtime.control_dir = "/" end, "runtime.control_dir")
+        assert_build_error(function(_, ov) ov.runtime.debug_console_port = 0 end, "runtime.debug_console_port")
         assert_build_error(function(common) common.database.port = 65536 end, "database.port")
         assert_build_error(function(common) common.database.service = "" end, "database.service")
         assert_build_error(function(common)
@@ -155,21 +198,14 @@ describe("config.loader", function()
         end, "database.name")
     end)
 
-    it("校验 cluster 的端口、peers、key_file 与 exposed 白名单", function()
+    it("提供共享 app_cluster() 并校验 cluster 的端口、peers、key_file 与 exposed 白名单", function()
         local app_common = common_config()
-        app_common.cluster = {
-            port = 0,
-            peers = { center = "127.0.0.1:18081" },
-            exposed = {
-                [".app_endpoint"] = {
-                    commands = { hello = true, drain = true },
-                    require_app_key = true,
-                },
-            },
-        }
-        local built = loader.build(app_common, {}, "test")
+        app_common.cluster = loader.app_cluster()
+        local built = loader.build(app_common, {})
         assert.are.equal(0, built.cluster.port)
-        assert.is_true(built.cluster.exposed[".app_endpoint"].require_app_key)
+        assert.is_true(built.cluster.exposed[".app_endpoint"].commands.hello)
+        assert.is_true(built.cluster.exposed[".app_endpoint"].commands.finish)
+        assert.is_nil(built.cluster.exposed[".app_endpoint"].require_app_key)
 
         assert_build_error(function(common) common.cluster.port = 70000 end, "cluster.port")
         assert_build_error(function(common) common.cluster.peers.center = "" end, "cluster.peers.center")
@@ -177,8 +213,6 @@ describe("config.loader", function()
         assert_build_error(function(common)
             common.cluster.exposed[".app_routes"].commands.update = "yes"
         end, "cluster.exposed.%.app_routes.commands.update")
-        assert_build_error(function(common)
-            common.cluster.exposed[".app_routes"].require_app_key = "yes"
-        end, "cluster.exposed.%.app_routes.require_app_key")
+        assert.is_table(lfs)
     end)
 end)

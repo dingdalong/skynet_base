@@ -14,7 +14,7 @@ RUN --network=none sh deploy/build-luaposix.sh \
     && cp -R /opt/posix/posix ./luaclib/posix
 
 FROM debian:13 AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates netcat-openbsd \
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/skynet/server/server_template
 COPY --from=build /opt/skynet/server/server_template/3rd/skynet/skynet ./3rd/skynet/skynet
@@ -32,7 +32,7 @@ COPY server/server_template/src/lualib ./src/lualib
 COPY server/server_template/src/clusteragent.lua ./src/
 COPY server/server_template/src/service/init.lua ./src/service/init.lua
 COPY server/server_template/src/service/database ./src/service/database
-COPY server/server_template/deploy/check_protocol.lua server/server_template/deploy/stamp-version.sh ./deploy/
+COPY server/server_template/deploy/check_protocol.lua server/server_template/deploy/check_modules.lua server/server_template/deploy/stamp-version.sh ./deploy/
 ENTRYPOINT ["../server_template/3rd/skynet/skynet"]
 
 FROM runtime AS app
@@ -48,7 +48,8 @@ ENV APP_SCHEMA=echo.proto APP_INSTANCES=1
 COPY server/server_template/tests/fixtures/echo/echo.proto ../../common/proto/
 COPY server/server_template/tests/fixtures/echo/init.lua ./src/service/echo/init.lua
 COPY server/server_template/tests/fixtures/echo/VERSION ./VERSION
-RUN ../server_template/bin/lua ../server_template/deploy/check_protocol.lua echo echo.proto
+RUN ../server_template/bin/lua ../server_template/deploy/check_protocol.lua echo echo.proto \
+    && ../server_template/bin/lua ../server_template/deploy/check_modules.lua
 RUN sh ../server_template/deploy/stamp-version.sh VERSION
 
 FROM build-tools AS dev-tools
@@ -57,7 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 FROM dev-tools AS dev
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bubblewrap jq netcat-openbsd openssl unzip \
+    jq netcat-openbsd openssl unzip \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/skynet /opt/skynet
 RUN curl -fsSL https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.gz \
@@ -68,7 +69,6 @@ RUN curl -fsSL https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.
     && make install \
     && luarocks install busted 2.3.0-1 \
     && rm -rf /tmp/luarocks-3.13.0
-COPY --from=node:26.7.0-trixie-slim /usr/local/bin/node /usr/local/bin/node
 COPY common/enum ../../common/enum
 COPY common/proto ../../common/proto
 COPY server/server_template/etc ./etc

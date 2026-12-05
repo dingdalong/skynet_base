@@ -4,14 +4,11 @@ local remote = setmetatable({}, { __index = skynet })
 local exposed = (config.cluster and config.cluster.exposed) or {}
 
 local function authorize(address, message, size)
-    local args = table.pack(skynet.unpack(message, size))
+    local command = skynet.unpack(message, size)
     for name, rule in pairs(exposed) do
         local commands = rule.commands
-        if address == skynet.localname(name) and commands and commands[args[1]] then
-            if not rule.require_app_key
-                or (config.application and config.application.key and args[args.n] == config.application.key) then
-                return
-            end
+        if address == skynet.localname(name) and commands and commands[command] then
+            return
         end
     end
     skynet.trash(message, size)

@@ -6,8 +6,7 @@ port=${2:-18000}
 case "$command" in
     status) method=status ;;
     stop) method=shutdown ;;
-    force-stop) method=force_shutdown ;;
-    *) printf '%s\n' '用法: control.sh status|stop|force-stop [本机控制台端口]' >&2; exit 1 ;;
+    *) printf '%s\n' '用法: console.sh status|stop [本机控制台端口]' >&2; exit 1 ;;
 esac
 case "$port" in
     ''|*[!0-9]*) printf '%s\n' '端口必须是整数' >&2; exit 1 ;;

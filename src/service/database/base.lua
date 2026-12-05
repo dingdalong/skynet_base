@@ -13,14 +13,12 @@ local Database = class()
 Database.initial_collection = "_app_center"
 
 Database.commands = {
-    aggregate = "aggregate",
-    find = "find",
-    find_one = "find_one",
-    insert = "insert",
-    find_page = "find_page",
-    replace_one = "replace_one",
-    store_fields = "store_fields",
-    append_once = "append_once",
+    find = true,
+    find_one = true,
+    insert = true,
+    find_page = true,
+    replace_one = true,
+    store_fields = true,
 }
 
 function Database:ctor()
@@ -69,12 +67,11 @@ local function collect(cursor)
     return documents
 end
 
+Database.get_collection = get_collection
+Database.collect = collect
+
 function Database:find(_, collection, filter)
     return collect(get_collection(self.db, collection):find(filter))
-end
-
-function Database:aggregate(_, collection, pipeline)
-    return collect(get_collection(self.db, collection):aggregate(pipeline))
 end
 
 ---按 _id 续读，限制一次节点 RPC 携带的文档数量和大小。
@@ -121,12 +118,6 @@ end
 function Database:store_fields(_, collection, key, fields)
     return self:write("update", collection, "updates",
         { q = key, u = { ["$set"] = fields }, upsert = true })
-end
-
----同一条记录可以重试，内容冲突由唯一主键拒绝。
-function Database:append_once(_, collection, document)
-    return self:write("update", collection, "updates",
-        { q = document, u = { ["$setOnInsert"] = { schema_version = document.schema_version } }, upsert = true })
 end
 
 return Database

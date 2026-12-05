@@ -2,13 +2,13 @@ local class = require("class")
 local skynet = require("skynet")
 
 local Worker = class()
-Worker.commands = { work = "work", ping = "ping" }
+Worker.commands = { work = true, ping = true }
+Worker.closing_commands = { ping = true }
 
 function Worker:ctor()
     self.mode = "normal"
     self.observer = nil
-    self.prepared = false
-    self.pings_during_prepare = 0
+    self.pings_during_close = 0
 end
 
 function Worker:init(params)
@@ -35,30 +35,22 @@ function Worker:work()
 end
 
 function Worker:ping()
-    if self.mode == "prepare_slow" then
-        self.pings_during_prepare = self.pings_during_prepare + 1
+    if self.mode == "close_slow" then
+        self.pings_during_close = self.pings_during_close + 1
     end
     return "pong"
-end
-
-function Worker:prepare_close()
-    if self.mode == "prepare_fail" then
-        error("SHUTDOWN_FIXTURE_PREPARE_FAILED")
-    end
-    if self.mode == "prepare_slow" then
-        if self.observer then
-            skynet.send(self.observer, "lua", "prepare_started")
-        end
-        skynet.sleep(30)
-        assert(self.pings_during_prepare > 0, "prepare_close 期间必须继续处理业务命令")
-    end
-    self.prepared = true
-    return true
 end
 
 function Worker:close()
     if self.mode == "failure" then
         error("SHUTDOWN_FIXTURE_CLOSE_FAILED")
+    end
+    if self.mode == "close_slow" then
+        if self.observer then
+            skynet.send(self.observer, "lua", "close_started")
+        end
+        skynet.sleep(30)
+        assert(self.pings_during_close > 0, "close 期间必须继续处理 closing_commands")
     end
     if self.mode == "slow_close" then
         skynet.sleep(350)

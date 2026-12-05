@@ -4,7 +4,6 @@ local error_code = require("error_code")
 local lfs = require("lfs")
 local enum = require("enum")
 local pb = require("pb")
-local pb_io = require("pb.io")
 local protobuf = require("helper.protobuf")
 local protoc = require("protoc")
 local protocol = require("testkit.wire_protocol"):new()
@@ -76,15 +75,6 @@ local function write_proto(directory, filename, content)
     write_file(directory .. "/" .. filename, content)
 end
 
----@param directory string
-local function compile_shared_schema(directory)
-    local compiler = protoc.new()
-    compiler.include_imports = true
-    compiler.paths = { AGENT_PROTO_DIR }
-    local descriptor = compiler:compilefile("schema.proto")
-    assert(pb_io.dump(directory .. "/pb.bytes", descriptor))
-end
-
 ---@param data table
 ---@param expected table
 local function assert_round_trip(type_name, data, expected)
@@ -119,10 +109,10 @@ describe("protobuf", function()
         })
 
         local login_hash = hash.fnv1a32("skynet.agent.v1.LoginReq")
-        assert.are.equal("skynet.agent.v1.LoginReq", protocol.hash_to_name[login_hash])
+        assert.are.equal("skynet.agent.v1.LoginReq", protocol.hash_to_entry[login_hash].full_name)
         assert.are.equal(
             "skynet.agent.v1.LoginReq",
-            protocol.short_name_to_full_name.LoginReq
+            protocol.short_name_to_entry.LoginReq.full_name
         )
         local statuses = {}
         for name, value in pb.fields("skynet.agent.v1.MessageStatus") do
@@ -224,45 +214,39 @@ describe("protobuf", function()
         assert.is_false(ok)
     end)
 
-    it("源码和预编译入口都能收发登录、聊天和项目消息", function()
-        local directory = temporary_directory()
-        compile_shared_schema(directory)
-        write_proto(directory, "schema.proto", "invalid source")
+    it("源码入口能收发登录、聊天和项目消息", function()
         local vectors = load_protocol_vectors().frames
         local requests = {
             AgentPreferenceSetReq = { model_id = "model-1" },
             AgentCloudProjectCreateReq = { name = "demo" },
             AgentCloudProjectCreatedNtf = { name = "demo" },
         }
-        for _, source in ipairs({ AGENT_PROTO_DIR, directory }) do
-            pb.clear()
-            protoc.reload()
-            assert.is_true(protobuf.load(source))
-            protocol:init()
-            for _, sample in ipairs({
-                { vectors.login_request, 1, "LoginReq", { username = "alice" } },
-                { vectors.chat_request, 2, "AgentChatReq", { session_id = "session-1", text = "你好" } },
-            }) do
-                local frame = decode_hex(sample[1])
-                local id, decoded, args = protocol:decode_msg(frame)
-                assert.are.equal(sample[2], id)
-                assert.are.equal(sample[3], decoded)
-                for field, value in pairs(sample[4]) do assert.are.equal(value, args[field]) end
-                local encoded = protocol:encode_msg(id, decoded, sample[4])
-                local header_length = 6 + frame:byte(6) + 4
-                assert.are.equal(frame:sub(1, header_length), encoded:sub(1, header_length))
-                local _, _, round_trip = protocol:decode_msg(encoded)
-                assert.same(args, round_trip)
-            end
-            for name, fields in pairs(requests) do
-                local id = name:match("Ntf$") and 0 or 1
-                local decoded_id, decoded, args = protocol:decode_msg(protocol:encode_msg(id, name, fields))
-                assert.are.equal(id, decoded_id)
-                assert.are.equal(name, decoded)
-                for field, value in pairs(fields) do assert.are.equal(value, args[field]) end
-            end
+        pb.clear()
+        protoc.reload()
+        assert.is_true(protobuf.load(AGENT_PROTO_DIR))
+        protocol:init()
+        for _, sample in ipairs({
+            { vectors.login_request, 1, "LoginReq", { username = "alice" } },
+            { vectors.chat_request, 2, "AgentChatReq", { session_id = "session-1", text = "你好" } },
+        }) do
+            local frame = decode_hex(sample[1])
+            local id, decoded, args = protocol:decode_msg(frame)
+            assert.are.equal(sample[2], id)
+            assert.are.equal(sample[3], decoded)
+            for field, value in pairs(sample[4]) do assert.are.equal(value, args[field]) end
+            local encoded = protocol:encode_msg(id, decoded, sample[4])
+            local header_length = 6 + frame:byte(6) + 4
+            assert.are.equal(frame:sub(1, header_length), encoded:sub(1, header_length))
+            local _, _, round_trip = protocol:decode_msg(encoded)
+            assert.same(args, round_trip)
         end
-        remove_directory(directory)
+        for name, fields in pairs(requests) do
+            local id = name:match("Ntf$") and 0 or 1
+            local decoded_id, decoded, args = protocol:decode_msg(protocol:encode_msg(id, name, fields))
+            assert.are.equal(id, decoded_id)
+            assert.are.equal(name, decoded)
+            for field, value in pairs(fields) do assert.are.equal(value, args[field]) end
+        end
     end)
 
     it("只加载入口声明的协议", function()
@@ -296,21 +280,6 @@ describe("protobuf", function()
         assert.is_false(ok)
         assert.matches("schema%.proto", tostring(err))
         assert(lfs.rmdir(directory))
-    end)
-
-    it("损坏的 pb.bytes 不回退到 proto", function()
-        local directory = temporary_directory()
-        write_file(directory .. "/pb.bytes", "invalid descriptor")
-        write_proto(
-            directory,
-            "schema.proto",
-            'syntax = "proto3"; package protobuf_fallback_test; message Value { string text = 1; }'
-        )
-
-        local ok, err = pcall(protobuf.load, directory)
-        assert.is_false(ok)
-        assert.matches("加载 protobuf schema 失败", tostring(err))
-        remove_directory(directory)
     end)
 
     it("保留原生编解码错误", function()

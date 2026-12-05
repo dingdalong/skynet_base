@@ -137,7 +137,28 @@ end
 ---@return boolean
 ---@return string|nil
 ---@return base.hotfix.Report|nil
-function hotfix.reload(module_names)
+---@param module_name string
+---@return string?
+function hotfix.non_hotfixable(module_name)
+    if module_name == "hotfix" or module_name:match("^hotfix%.") then
+        return "hotfix 不能热更新自身，请重启服务"
+    end
+    if module_name == "preload" or module_name == "helper.hotfix_watch" or module_name:match("^luaext%.") then
+        return string.format("%s 属于启动初始化代码，请重启服务", module_name)
+    end
+    return nil
+end
+
+function hotfix.clear_code_cache()
+    clear_code_cache()
+end
+
+---@param module_names string[]
+---@param options { skip_cache_clear: boolean? }?
+---@return boolean
+---@return string?
+---@return { updated: string[], skipped: string[] }?
+function hotfix.reload(module_names, options)
     if type(module_names) ~= "table" then
         return false, "热更新模块列表必须是 table"
     end
@@ -147,11 +168,9 @@ function hotfix.reload(module_names)
         if type(module_name) ~= "string" or module_name == "" then
             return false, string.format("热更新模块列表第 %d 项必须是非空字符串", index)
         end
-        if module_name == "hotfix" then
-            return false, "hotfix 不能热更新自身，请重启服务"
-        end
-        if module_name == "preload" or module_name == "helper.hotfix_watch" or module_name:match("^luaext%.") then
-            return false, string.format("%s 属于启动初始化代码，请重启服务", module_name)
+        local reason = hotfix.non_hotfixable(module_name)
+        if reason then
+            return false, reason
         end
         unique_names[module_name] = true
     end
@@ -171,7 +190,9 @@ function hotfix.reload(module_names)
     end
 
     local ok, err = xpcall(function()
-        clear_code_cache()
+        if not (options and options.skip_cache_clear) then
+            clear_code_cache()
+        end
 
         ---@type table<string, table>
         local candidates = {}
@@ -207,7 +228,14 @@ function hotfix.install_debug_command(command_name)
     command_name = command_name or "HOTFIX"
 
     skynet_debug.reg_debugcmd(command_name, function(...)
-        local call_ok, reloaded, reload_error, report = pcall(hotfix.reload, { ... })
+        local first, second = ...
+        local modules, options
+        if type(first) == "table" then
+            modules, options = first, second
+        else
+            modules = { ... }
+        end
+        local call_ok, reloaded, reload_error, report = pcall(hotfix.reload, modules, options)
         if call_ok and reloaded then
             skynet.ret(skynet.pack(true, nil, report))
             return

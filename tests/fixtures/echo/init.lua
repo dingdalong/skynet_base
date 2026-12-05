@@ -1,7 +1,7 @@
 local skynet = require("skynet")
 local Echo = require("class")()
 local rpc = require("rpc")
-Echo.commands = { handle_request = "handle_request", disconnect = "disconnect", drain = "drain" }
+Echo.commands = { handle_request = true, disconnect = true, drain = true }
 
 function Echo:ctor()
     self.drain_ticks = 0

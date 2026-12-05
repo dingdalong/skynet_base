@@ -7,6 +7,7 @@ local Pool = require("helper.service_pool")
 local Protocol = require("network.protocol")
 local rpc = require("rpc")
 local error_code = require("error_code")
+
 ---@class app_endpoint.Service
 ---@field app string
 ---@field version string?
@@ -18,18 +19,23 @@ local error_code = require("error_code")
 ---@field last integer
 ---@field draining boolean
 ---@field drained boolean
+---@field closed boolean
 local Endpoint = class()
 
 Endpoint.commands = {
-    hello = "hello",
-    request = "request",
-    disconnect = "disconnect",
-    publish = "publish",
-    events = "events",
-    drain = "drain",
-    finish = "finish",
-    announce = "announce",
+    hello = true,
+    request = true,
+    disconnect = true,
+    publish = true,
+    events = true,
+    drain = true,
+    finish = true,
 }
+
+---@param key any
+local function check_key(key)
+    assert(config.application and config.application.key and key == config.application.key, "无效的应用凭据")
+end
 
 function Endpoint:ctor()
     self.app = nil
@@ -42,6 +48,7 @@ function Endpoint:ctor()
     self.last = 0
     self.draining = false
     self.drained = false
+    self.closed = false
 end
 
 function Endpoint:init(params)
@@ -52,24 +59,28 @@ function Endpoint:init(params)
     self.codec:init(self.app)
     self.codec:validate()
     cluster.register("application")
-end
-
-function Endpoint:announce(context, port)
-    assert(context.source == skynet.localname(".main"))
-    local center = cluster.proxy("center", "@center")
+    local port = assert(params.port, "缺少应用集群监听端口")
     skynet.fork(function()
-        while not self.draining do
+        local center = cluster.proxy("center", "@center")
+        while not self.draining and not self.closed do
             rpc.call(center, "register", self.app, config.application.key, port, self.generation)
             skynet.sleep(100)
         end
     end)
 end
 
-function Endpoint:hello()
+function Endpoint:close()
+    self.closed = true
+    return true
+end
+
+function Endpoint:hello(_, key)
+    check_key(key)
     return self.app, self.generation, #self.workers.addresses, self.first - 1, self.version
 end
 
-function Endpoint:request(_, generation, identity, connection, body, draining)
+function Endpoint:request(_, key, generation, identity, connection, body, draining)
+    check_key(key)
     assert(generation == self.generation, "应用代次已失效")
     local name, args = self.codec:decode_body(body, "Req")
     local code, result = rpc.call_no_timeout(self.workers:select(identity.username), "handle_request",
@@ -78,7 +89,8 @@ function Endpoint:request(_, generation, identity, connection, body, draining)
     return self.codec:encode_body(name:gsub("Req$", "Res"), result)
 end
 
-function Endpoint:disconnect(_, generation, identity, connection)
+function Endpoint:disconnect(_, key, generation, identity, connection)
+    check_key(key)
     if generation == self.generation then
         rpc.send(self.workers:select(identity.username), "disconnect", identity, connection)
     end
@@ -92,7 +104,8 @@ function Endpoint:publish(context, username, name, args, connection)
     self.queue[self.last] = { username = username, connection = connection, body = payload }
 end
 
-function Endpoint:events(_, generation, acknowledged)
+function Endpoint:events(_, key, generation, acknowledged)
+    check_key(key)
     assert(generation == self.generation and acknowledged <= self.last, "应用通知游标已失效")
     while self.first <= acknowledged do
         self.queue[self.first] = nil
@@ -105,7 +118,8 @@ function Endpoint:events(_, generation, acknowledged)
     return self.first, events
 end
 
-function Endpoint:drain(_, generation)
+function Endpoint:drain(_, key, generation)
+    check_key(key)
     assert(generation == self.generation, "应用代次已失效")
     self.draining = true
     for _, address in ipairs(self.workers.addresses) do
@@ -116,7 +130,8 @@ function Endpoint:drain(_, generation)
     return self.last
 end
 
-function Endpoint:finish(_, generation)
+function Endpoint:finish(_, key, generation)
+    check_key(key)
     assert(self.drained and generation == self.generation, "应用尚未完成排空")
     return rpc.send(".main", "shutdown") == error_code.succ
 end

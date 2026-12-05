@@ -11,26 +11,21 @@ local HotfixWatch = require("helper.hotfix_watch")
 ---@field new fun(self: base.Node): base.Node
 ---@field services {name: string, address: integer, ready: boolean?, closed: boolean?}[]
 ---@field hotfix_watch helper.HotfixWatch?
----@field closing boolean
----@field close_started boolean
----@field close_done boolean
----@field close_succeeded boolean
+---@field control_dir string
+---@field state "running"|"closing"|"closed"|"failed"
+---@field close_waiters thread[]?
 ---@field shutdown_started boolean
----@field force_shutdown_started boolean
 local Node = class()
 
-Node.commands = { shutdown = "shutdown", force_shutdown = "force_shutdown" }
-Node.initializing_commands = { force_shutdown = true }
+Node.commands = { shutdown = true }
 
 function Node:ctor()
     self.services = {}
     self.hotfix_watch = nil
-    self.closing = false
-    self.close_started = false
-    self.close_done = false
-    self.close_succeeded = false
+    self.control_dir = "/tmp"
+    self.state = "running"
+    self.close_waiters = nil
     self.shutdown_started = false
-    self.force_shutdown_started = false
 end
 
 ---@param name string
@@ -42,7 +37,7 @@ function Node:launch(name, count, params, registered_name)
     assert(registered_name == nil or count == 1, "显式服务名仅支持单实例")
     local addresses = {}
     for index = 1, count do
-        assert(not self.closing, "服务启动已取消")
+        assert(self.state == "running" and not self.shutdown_started, "服务启动已取消")
         local address = skynet.newservice(name)
         local registered = registered_name or string.format(".%s_%d", name, index)
         local service = { name = registered, address = address }
@@ -60,46 +55,40 @@ end
 function Node:init(start_services)
     local config = require("etc.cfg")
     skynet.register(".main")
-    -- 控制台先就绪，业务服务初始化卡住时仍可显式强制结束进程。
-    if config.runtime.file_control then
-        for _, path in ipairs({ "/tmp/skynet-ready", "/tmp/skynet-stop", "/tmp/skynet-hotfix", "/tmp/skynet-hotfix-result" }) do
-            os.remove(path)
-        end
-    else
-        local console = skynet.newservice("debug_console", "127.0.0.1", config.runtime.control_port)
-        self.services[#self.services + 1] = { name = "debug_console", address = console }
+    self.control_dir = config.runtime.control_dir
+    for _, name in ipairs({ "skynet-ready", "skynet-stop", "skynet-hotfix", "skynet-hotfix-result" }) do
+        os.remove(self.control_dir .. "/" .. name)
+    end
+    if config.runtime.debug_console_port then
+        skynet.newservice("debug_console", "127.0.0.1", config.runtime.debug_console_port)
     end
     start_services(self)
-    -- 开发渠道定时扫描源码；容器节点没有调试控制台，记录源码基线后由运维请求文件触发热修。
-    if config.channel == "develop" or config.runtime.file_control then
-        self.hotfix_watch = HotfixWatch:new(self)
-        self.hotfix_watch:start(config.channel ~= "develop")
-    end
-    if config.runtime.file_control then
-        assert(io.open("/tmp/skynet-ready", "w")):close()
-        skynet.fork(function()
-            while not self.closing do
-                if os.remove("/tmp/skynet-stop") then
-                    self:shutdown({}); return
-                end
-                local ok, err = xpcall(function() self:answer_hotfix_request() end, debug.traceback)
-                if not ok then log.failure(SERVICE_NAME, "answer_hotfix_request", err) end
-                skynet.sleep(20)
+    self.hotfix_watch = HotfixWatch:new(self)
+    assert(io.open(self.control_dir .. "/skynet-ready", "w")):close()
+    skynet.fork(function()
+        while self.state == "running" and not self.shutdown_started do
+            if os.remove(self.control_dir .. "/skynet-stop") then
+                self:shutdown({})
+                return
             end
-        end)
-    end
-    log.info(SERVICE_NAME, "init", "启动完成 channel=%s services=%d", config.channel, #self.services)
+            local ok, err = xpcall(function() self:answer_hotfix_request() end, debug.traceback)
+            if not ok then log.failure(SERVICE_NAME, "answer_hotfix_request", err) end
+            skynet.sleep(20)
+        end
+    end)
+    log.info(SERVICE_NAME, "init", "启动完成 services=%d", #self.services)
 end
 
 -- 运维拷入源码后写入请求文件：首行是请求编号，其余每行一个相对节点工作目录的文件路径。
 -- 结果依次是请求编号、状态（ok、failed、rejected）和说明；先写临时文件再改名，
 -- 运维脚本按请求编号读取，不会读到半份或上一次的结果，并按状态决定是否恢复原文件。
 function Node:answer_hotfix_request()
-    local request = io.open("/tmp/skynet-hotfix", "rb")
+    local request_path = self.control_dir .. "/skynet-hotfix"
+    local request = io.open(request_path, "rb")
     if not request then return end
     local content = request:read("a") or ""
     request:close()
-    os.remove("/tmp/skynet-hotfix")
+    os.remove(request_path)
     local token, paths = nil, {}
     for line in content:gmatch("[^\r\n]+") do
         if token then paths[#paths + 1] = line else token = line end
@@ -110,19 +99,19 @@ function Node:answer_hotfix_request()
     end
     log.info(SERVICE_NAME, "answer_hotfix_request", "热修请求 token=%s status=%s files=%s summary=%s",
         token, status, table.concat(paths, ","), summary)
-    local output = assert(io.open("/tmp/skynet-hotfix-result.tmp", "wb"))
+    local result_path = self.control_dir .. "/skynet-hotfix-result"
+    local temp_path = result_path .. ".tmp"
+    local output = assert(io.open(temp_path, "wb"))
     assert(output:write(token or "", "\n", status, "\n", summary, "\n"))
     assert(output:close())
-    assert(os.rename("/tmp/skynet-hotfix-result.tmp", "/tmp/skynet-hotfix-result"))
+    assert(os.rename(temp_path, result_path))
 end
 
 ---@return string
 function Node:status()
     local requests = skynet.request()
     for _, service in ipairs(self.services) do
-        if service.name ~= "debug_console" then
-            requests:add(table.pack(service.address, "lua", "status"))
-        end
+        requests:add(table.pack(service.address, "lua", "status"))
     end
     local states = {}
     for request, response in requests:select(300) do
@@ -130,67 +119,49 @@ function Node:status()
     end
     local lines = {}
     for _, service in ipairs(self.services) do
-        if service.name ~= "debug_console" then
-            lines[#lines + 1] = string.format(
-                "%s %s %s", service.name, skynet.address(service.address), states[service.address] or "unavailable"
-            )
-        end
+        lines[#lines + 1] = string.format(
+            "%s %s %s", service.name, skynet.address(service.address), states[service.address] or "unavailable"
+        )
     end
     return table.concat(lines, "\n")
 end
 
----@param code integer
-function Node:_exit(code)
-    -- 让已提交的控制台响应和日志先获得调度机会。
-    skynet.sleep(1)
-    os.exit(self.force_shutdown_started and 1 or code)
-end
-
 ---@return boolean
 function Node:close()
-    if self.close_started then
-        while not self.close_done do
-            skynet.sleep(1)
-        end
-        return self.close_succeeded
+    if self.state == "closed" or self.state == "failed" then
+        return self.state == "closed"
     end
-    self.close_started = true
-    self.closing = true
+    if self.state == "closing" then
+        local co = coroutine.running()
+        self.close_waiters[#self.close_waiters + 1] = co
+        skynet.wait(co)
+        return self.state == "closed"
+    end
+    self.state = "closing"
+    self.close_waiters = {}
     local succeeded = true
     local started = skynet.now()
     if self.hotfix_watch then
         self.hotfix_watch:close()
     end
-    -- 关服前准备期间服务仍保持 ready，心跳和排空协调照常处理。
     for index = #self.services, 1, -1 do
         local service = self.services[index]
-        if service.name ~= "debug_console" and service.ready then
-            local code, prepared = rpc.call_no_timeout(service.address, "prepare_close")
-            if code ~= error_code.succ or prepared ~= true then
-                succeeded = false
-                log.failure(SERVICE_NAME, "prepare_close", string.format(
-                    "name=%s address=%s code=%s elapsed_ticks=%s",
-                    service.name, skynet.address(service.address), code, skynet.now() - started
-                ))
-            end
+        local code, closed = rpc.call_no_timeout(service.address, "close")
+        service.closed = code == error_code.succ and closed == true
+        if not service.closed then
+            succeeded = false
+            log.failure(SERVICE_NAME, "close", string.format(
+                "name=%s address=%s code=%s elapsed_ticks=%s",
+                service.name, skynet.address(service.address), code, skynet.now() - started
+            ))
         end
     end
-    for index = #self.services, 1, -1 do
-        local service = self.services[index]
-        if service.name ~= "debug_console" then
-            local code, closed = rpc.call_no_timeout(service.address, "close")
-            service.closed = code == error_code.succ and closed == true
-            if not service.closed then
-                succeeded = false
-                log.failure(SERVICE_NAME, "close", string.format(
-                    "name=%s address=%s code=%s elapsed_ticks=%s",
-                    service.name, skynet.address(service.address), code, skynet.now() - started
-                ))
-            end
-        end
+    self.state = succeeded and "closed" or "failed"
+    local waiters = self.close_waiters
+    self.close_waiters = nil
+    for _, waiter in ipairs(waiters) do
+        skynet.wakeup(waiter)
     end
-    self.close_succeeded = succeeded
-    self.close_done = true
     log.info(SERVICE_NAME, "close", "清理完成 succeeded=%s elapsed_ticks=%s", succeeded, skynet.now() - started)
     return succeeded
 end
@@ -202,27 +173,11 @@ function Node:shutdown(_)
         return true
     end
     self.shutdown_started = true
-    self.closing = true
     skynet.fork(function()
         local succeeded = self:close()
         -- 节点拥有整个进程；业务资源回收后直接退出，避免 ABORT 并发销毁 VM 和 C 模块。
-        self:_exit(succeeded and 0 or 1)
-    end)
-    return true
-end
-
----@param _ base.CommandContext
----@return boolean
-function Node:force_shutdown(_)
-    if self.force_shutdown_started then
-        return true
-    end
-    self.force_shutdown_started = true
-    self.shutdown_started = true
-    self.closing = true
-    log.failure(SERVICE_NAME, "force_shutdown", "收到显式强制关闭命令，跳过清理并结束进程")
-    skynet.fork(function()
-        self:_exit(1)
+        skynet.sleep(1)
+        os.exit(succeeded and 0 or 1)
     end)
     return true
 end

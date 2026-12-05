@@ -98,7 +98,7 @@ skynet.start(function()
         local inject_path = temp_dir .. "/prepend_path.lua"
         write_all(inject_path, string.format(
             'package.path = %q .. ";" .. package.path\n',
-            temp_dir .. "/?.lua;tests/fixtures/runtime/v2/service/?/?.lua"
+            temp_dir .. "/?.lua;tests/fixtures/runtime/v2/service/?/init.lua"
         ))
         local inject_ok = skynet.call(db, "debug", "RUN", read_all(inject_path), inject_path)
         assert(inject_ok ~= false, "注入临时搜索路径失败")

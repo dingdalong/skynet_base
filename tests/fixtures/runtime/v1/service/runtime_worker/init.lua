@@ -3,11 +3,11 @@ local skynet = require("skynet")
 
 local Worker = class()
 Worker.commands = {
-    echo = "echo",
-    wait = "wait",
-    failure = "failure",
-    version = "version",
-    prepare_update = "prepare_update",
+    echo = true,
+    wait = true,
+    failure = true,
+    version = true,
+    prepare_update = true,
 }
 
 function Worker:ctor()
@@ -35,7 +35,7 @@ function Worker:version()
 end
 
 function Worker:prepare_update()
-    package.path = "tests/fixtures/runtime/v2/service/?/?.lua;" .. package.path
+    package.path = "tests/fixtures/runtime/v2/service/?/init.lua;" .. package.path
     return true
 end
 

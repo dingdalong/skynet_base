@@ -305,5 +305,11 @@ describe("hotfix", function()
 
         luassert.is_true(hotfix.reload({ "stateful_fixture" }))
         luassert.are.equal(1, clear_count)
+
+        luassert.is_true(hotfix.reload({ "stateful_fixture" }, { skip_cache_clear = true }))
+        luassert.are.equal(1, clear_count)
+
+        hotfix.clear_code_cache()
+        luassert.are.equal(2, clear_count)
     end)
 end)

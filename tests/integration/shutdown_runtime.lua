@@ -6,8 +6,10 @@ local runtime = require("fixtures.shutdown.test_runtime")
 local mode = runtime.shutdown_mode
 local port = runtime.shutdown_port
 package.loaded["etc.cfg"] = {
-    channel = "test",
-    runtime = { control_port = port },
+    runtime = {
+        control_dir = runtime.shutdown_control_dir,
+        debug_console_port = port,
+    },
 }
 local node = require("node")
 skynet.init(function()
@@ -19,7 +21,7 @@ if mode == "startup_slow" or mode == "startup_wait" then
     dofile("tests/fixtures/shutdown/main.lua")
 else
     local work_started, work_completed = false, false
-    local prepare_started, ping_during_prepare = false, false
+    local close_started, ping_during_close = false, false
     local dispatch = skynet.dispatch
     skynet.dispatch = function(protocol, callback)
         skynet.dispatch = dispatch
@@ -28,8 +30,8 @@ else
                 work_started = true
                 return
             end
-            if command == "prepare_started" then
-                prepare_started = true
+            if command == "close_started" then
+                close_started = true
                 return
             end
             callback(session, source, command, ...)
@@ -51,35 +53,33 @@ else
             while not work_started do
                 skynet.sleep(1)
             end
-        elseif mode == "prepare_slow" then
+        elseif mode == "close_slow" then
             local worker = skynet.localname(".shutdown_worker_2")
             skynet.fork(function()
-                while not prepare_started do
+                while not close_started do
                     skynet.sleep(1)
                 end
                 local code, result = rpc.call(worker, "ping")
                 assert(code == error_code.succ and result == "pong")
-                ping_during_prepare = true
+                ping_during_close = true
             end)
         end
         skynet.fork(function()
-            if mode == "force_ready" or mode == "closing_wait" then
+            if mode == "file_stop" or mode == "closing_wait" then
                 io.stderr:write("SHUTDOWN_FIXTURE_READY\n")
                 io.stderr:flush()
                 return
             end
-            local expected_ok = mode ~= "failure" and mode ~= "prepare_fail"
+            local expected_ok = mode ~= "failure"
             assert(instance:close() == expected_ok)
             for _, service in ipairs(instance.services) do
-                if service.name ~= "debug_console" then
-                    local failed = mode == "failure" and service.name == ".shutdown_worker_2"
-                    assert(service.closed == (not failed), service.name)
-                end
+                local failed = mode == "failure" and service.name == ".shutdown_worker_2"
+                assert(service.closed == (not failed), service.name)
             end
             if mode == "in_flight" then
                 assert(work_completed, "关闭必须等待在途请求完成")
-            elseif mode == "prepare_slow" then
-                assert(ping_during_prepare, "prepare_close 期间必须继续处理业务命令")
+            elseif mode == "close_slow" then
+                assert(ping_during_close, "close 期间必须继续处理 closing_commands")
             end
             io.stderr:write("SHUTDOWN_FIXTURE_FINISHED " .. mode .. "\n")
             io.stderr:flush()

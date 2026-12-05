@@ -11,7 +11,6 @@ logpath = logpath or "."
 harbor = 0
 start = start or "main" -- main script
 bootstrap = "snlua bootstrap" -- The service for bootstrap
--- snax_interface_g = "snax_g"
 cpath = skynet_root .. "cservice/?.so"
 enablessl = true
 -- daemon = "./skynet.pid"
@@ -23,7 +22,7 @@ if root ~= template_root then
     project_service = root .. "src/?.lua;"
     project_lua_path = root .. "?.lua;" .. root .. "?/init.lua;" ..
         root .. "src/lualib/?.lua;" .. root .. "src/lualib/?/init.lua;" ..
-        root .. "src/service/?.lua;" .. root .. "src/service/?/init.lua;" .. root .. "src/service/?/?.lua;"
+        root .. "src/service/?.lua;" .. root .. "src/service/?/init.lua;"
     project_cpath = root .. "luaclib/?.so;"
 end
 
@@ -37,7 +36,5 @@ lua_path = skynet_root .. "lualib/?.lua;" .. skynet_root .. "lualib/?/init.lua;"
     template_root .. "src/lualib/?.lua;" .. template_root .. "src/lualib/?/init.lua;" ..
     template_root .. "src/lualib/base/?.lua;" ..
     template_root .. "src/service/?.lua;" .. template_root .. "src/service/?/init.lua;" ..
-    template_root .. "src/service/?/?.lua;" ..
     template_root .. "3rd/lua-protobuf/?.lua;" .. template_root .. "3rd/lua-protobuf/?/init.lua"
 lua_cpath = skynet_root .. "luaclib/?.so;" .. project_cpath .. template_root .. "luaclib/?.so"
-snax = project_service .. template_root .. "src/?.lua"
