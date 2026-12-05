@@ -248,7 +248,6 @@ function Loader.app_cluster()
                     hello = true,
                     request = true,
                     disconnect = true,
-                    events = true,
                     drain = true,
                     finish = true,
                 },

@@ -1,0 +1,117 @@
+local Scope = require("testkit.modules")
+local error_code = require("error_code")
+
+describe("app_endpoint 直推通知与排空", function()
+    local scope, endpoint, published, reloads, forked, sender_co, now_ticks, fail_publish
+
+    before_each(function()
+        published, reloads, forked = {}, {}, {}
+        sender_co, now_ticks, fail_publish = nil, 100, false
+        scope = Scope.new({
+            ["app_endpoint"] = false,
+            ["etc.cfg"] = {
+                application = { key = "app-secret" },
+            },
+            ["helper.node_version"] = { read = function() return "1.0.0" end },
+            ["network.protocol"] = {
+                new = function()
+                    return {
+                        init = function() end,
+                        validate = function() end,
+                        decode_body = function(_, body) return body, {} end,
+                        encode_body = function(_, name, args) return name .. ":" .. tostring(args.v) end,
+                    }
+                end,
+            },
+            ["skynet.crypt"] = {
+                randomkey = function() return "12345678" end,
+                hexencode = function() return "gen-1" end,
+            },
+            ["skynet.cluster"] = {
+                register = function() end,
+                reload = function(cfg) reloads[#reloads + 1] = cfg end,
+                proxy = function(node, name)
+                    if node == "center" then return 70 end
+                    if node == "gateway" and name == "@gateway" then return 80 end
+                end,
+            },
+            skynet = {
+                now = function() return now_ticks end,
+                sleep = function(ticks) now_ticks = now_ticks + ticks end,
+                uniqueservice = function() return 60 end,
+                call = function() return 61 end,
+                fork = function(fn)
+                    local co = coroutine.create(fn)
+                    forked[#forked + 1] = co
+                end,
+                wait = function() coroutine.yield("wait") end,
+                wakeup = function(co)
+                    if co == sender_co and coroutine.status(co) == "suspended" then
+                        coroutine.resume(co)
+                    end
+                end,
+            },
+            rpc = {
+                call = function(_, command)
+                    if command == "register" then return error_code.succ, true, "127.0.0.1:18082" end
+                    return error_code.succ
+                end,
+                call_timeout = function(_, address, command, app, gen, key, user, body, conn)
+                    assert.are.equal(80, address)
+                    assert.are.equal("publish", command)
+                    if fail_publish then return error_code.call_fail end
+                    published[#published + 1] = { app = app, gen = gen, key = key, user = user, body = body, conn = conn }
+                    return error_code.succ, true
+                end,
+                call_no_timeout = function(_, command)
+                    if command == "drain" then return error_code.succ, true end
+                    return error_code.succ
+                end,
+                send = function() return error_code.succ end,
+            },
+        })
+        endpoint = require("app_endpoint"):new()
+        endpoint:init({ app = "echo", port = 20001, workers = { 10 } })
+        sender_co = forked[1]
+        assert.same({ true, "wait" }, { coroutine.resume(sender_co) })
+    end)
+
+    after_each(function()
+        endpoint:close()
+        scope:restore()
+    end)
+
+    it("publish 只入有界队列，队满丢最旧且不阻塞业务协程；网关就绪后独立协程直推", function()
+        for index = 1, 4100 do
+            endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = index }, "c1")
+        end
+        assert.are.equal(4096, endpoint.last - endpoint.first + 1)
+        assert.are.equal("EchoNtf:5", endpoint.queue[endpoint.first].body)
+        assert.are.equal("EchoNtf:4100", endpoint.queue[endpoint.last].body)
+
+        endpoint:_set_gateway("127.0.0.1:18082")
+        assert.are.equal(4096, #published)
+        assert.are.equal("EchoNtf:5", published[1].body)
+        assert.are.equal("EchoNtf:4100", published[4096].body)
+        assert.are.equal("app-secret", published[1].key)
+        assert.are.equal("gen-1", published[1].gen)
+    end)
+
+    it("Gateway 推送失败后重置代理，下次心跳恢复后继续推送且 drain 推完队列", function()
+        endpoint:_set_gateway("127.0.0.1:18082")
+        fail_publish = true
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = 1 }, "c1")
+        assert.is_nil(endpoint.gateway)
+        assert.same({ gateway = false }, reloads[#reloads])
+
+        fail_publish = false
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = 2 }, "c1")
+        assert.are.equal(0, #published)
+        endpoint:_set_gateway("127.0.0.1:18082")
+        assert.are.equal(1, #published)
+        assert.are.equal("EchoNtf:2", published[1].body)
+
+        assert.is_true(endpoint:drain({}, "app-secret", "gen-1"))
+        assert.is_true(endpoint.drained)
+    end)
+end)

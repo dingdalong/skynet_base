@@ -31,7 +31,7 @@ local function common_config()
             },
             key_file = "./gateway.key",
             exposed = {
-                [".app_routes"] = { commands = { update = true, publish = true } },
+                [".router"] = { commands = { update = true, publish = true } },
             },
         },
     }
@@ -205,14 +205,15 @@ describe("config.loader", function()
         assert.are.equal(0, built.cluster.port)
         assert.is_true(built.cluster.exposed[".app_endpoint"].commands.hello)
         assert.is_true(built.cluster.exposed[".app_endpoint"].commands.finish)
+        assert.is_nil(built.cluster.exposed[".app_endpoint"].commands.events)
         assert.is_nil(built.cluster.exposed[".app_endpoint"].require_app_key)
 
         assert_build_error(function(common) common.cluster.port = 70000 end, "cluster.port")
         assert_build_error(function(common) common.cluster.peers.center = "" end, "cluster.peers.center")
         assert_build_error(function(common) common.cluster.key_file = "" end, "cluster.key_file")
         assert_build_error(function(common)
-            common.cluster.exposed[".app_routes"].commands.update = "yes"
-        end, "cluster.exposed.%.app_routes.commands.update")
+            common.cluster.exposed[".router"].commands.update = "yes"
+        end, "cluster.exposed.%.router.commands.update")
         assert.is_table(lfs)
     end)
 end)

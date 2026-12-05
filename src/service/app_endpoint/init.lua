@@ -8,18 +8,26 @@ local Protocol = require("network.protocol")
 local rpc = require("rpc")
 local error_code = require("error_code")
 
+local MAX_QUEUE_SIZE = 4096
+local PUBLISH_TIMEOUT_TICKS = 200
+local DRAIN_FLUSH_TIMEOUT_TICKS = 500
+
 ---@class app_endpoint.Service
----@field app string
----@field version string?
----@field generation string
----@field workers helper.ServicePool
----@field codec network.Protocol
----@field queue table<integer, table>
----@field first integer
----@field last integer
----@field draining boolean
----@field drained boolean
----@field closed boolean
+---@field app string? 应用 ID
+---@field version string? 应用版本号
+---@field generation string? 当前实例代次
+---@field workers helper.ServicePool? 业务工作服务池
+---@field codec network.Protocol 应用协议编解码器
+---@field queue table<integer, table> 待直推 Gateway 的有界通知队列
+---@field first integer 队头下标
+---@field last integer 队尾下标
+---@field gateway_endpoint string? 当前 Gateway 集群地址
+---@field gateway integer? 当前 Gateway 集群代理地址
+---@field sender_co thread? 等待唤醒的通知发送协程
+---@field sending boolean 发送协程是否正在执行一次远端推送
+---@field draining boolean 是否已进入排空阶段
+---@field drained boolean 是否已完成排空
+---@field closed boolean 是否已关闭
 local Endpoint = class()
 
 Endpoint.commands = {
@@ -27,7 +35,6 @@ Endpoint.commands = {
     request = true,
     disconnect = true,
     publish = true,
-    events = true,
     drain = true,
     finish = true,
 }
@@ -46,9 +53,66 @@ function Endpoint:ctor()
     self.queue = {}
     self.first = 1
     self.last = 0
+    self.gateway_endpoint = nil
+    self.gateway = nil
+    self.sender_co = nil
+    self.sending = false
     self.draining = false
     self.drained = false
     self.closed = false
+end
+
+function Endpoint:_wake_sender()
+    local co = self.sender_co
+    if co then
+        self.sender_co = nil
+        skynet.wakeup(co)
+    end
+end
+
+function Endpoint:_set_gateway(endpoint)
+    if self.gateway_endpoint == endpoint and self.gateway then return end
+    local ok, proxy = pcall(function()
+        cluster.reload({ gateway = endpoint })
+        skynet.call(skynet.uniqueservice("clusterd"), "lua", "sender", "gateway")
+        return cluster.proxy("gateway", "@gateway")
+    end)
+    if ok and proxy then
+        self.gateway_endpoint = endpoint
+        self.gateway = proxy
+        self:_wake_sender()
+    end
+end
+
+function Endpoint:_reset_gateway()
+    self.gateway = nil
+    self.gateway_endpoint = nil
+    pcall(cluster.reload, { gateway = false })
+end
+
+function Endpoint:_run_sender()
+    while not self.closed do
+        if self.first <= self.last and self.gateway then
+            local item = self.queue[self.first]
+            self.queue[self.first] = nil
+            self.first = self.first + 1
+            self.sending = true
+            local code = rpc.call_timeout(PUBLISH_TIMEOUT_TICKS, self.gateway, "publish",
+                self.app, self.generation, config.application.key,
+                item.username, item.body, item.connection)
+            self.sending = false
+            if code ~= error_code.succ and not self.closed then
+                self:_reset_gateway()
+            end
+        else
+            if self.draining and not self.gateway then
+                self.queue, self.first, self.last = {}, 1, 0
+            end
+            self.sender_co = coroutine.running()
+            skynet.wait(self.sender_co)
+            self.sender_co = nil
+        end
+    end
 end
 
 function Endpoint:init(params)
@@ -61,9 +125,19 @@ function Endpoint:init(params)
     cluster.register("application")
     local port = assert(params.port, "缺少应用集群监听端口")
     skynet.fork(function()
+        self:_run_sender()
+    end)
+    skynet.fork(function()
         local center = cluster.proxy("center", "@center")
         while not self.draining and not self.closed do
-            rpc.call(center, "register", self.app, config.application.key, port, self.generation)
+            local code, accepted, gateway_endpoint = rpc.call(
+                center, "register", self.app, config.application.key, port, self.generation
+            )
+            if code == error_code.succ and accepted
+                and type(gateway_endpoint) == "string" and gateway_endpoint ~= ""
+            then
+                self:_set_gateway(gateway_endpoint)
+            end
             skynet.sleep(100)
         end
     end)
@@ -71,12 +145,13 @@ end
 
 function Endpoint:close()
     self.closed = true
+    self:_wake_sender()
     return true
 end
 
 function Endpoint:hello(_, key)
     check_key(key)
-    return self.app, self.generation, #self.workers.addresses, self.first - 1, self.version
+    return self.app, self.generation, #self.workers.addresses, self.version
 end
 
 function Endpoint:request(_, key, generation, identity, connection, body, draining)
@@ -98,24 +173,14 @@ end
 
 function Endpoint:publish(context, username, name, args, connection)
     assert(context.source == self.workers:select(username) and name:sub(-3) == "Ntf", "应用通知来源无效")
-    assert(self.last - self.first < 8192, "应用通知队列已满")
     local payload = self.codec:encode_body(name, args)
-    self.last = self.last + 1
-    self.queue[self.last] = { username = username, connection = connection, body = payload }
-end
-
-function Endpoint:events(_, key, generation, acknowledged)
-    check_key(key)
-    assert(generation == self.generation and acknowledged <= self.last, "应用通知游标已失效")
-    while self.first <= acknowledged do
+    if self.last - self.first + 1 >= MAX_QUEUE_SIZE then
         self.queue[self.first] = nil
         self.first = self.first + 1
     end
-    local events = {}
-    for position = self.first, math.min(self.last, self.first + 31) do
-        events[#events + 1] = self.queue[position]
-    end
-    return self.first, events
+    self.last = self.last + 1
+    self.queue[self.last] = { username = username, connection = connection, body = payload }
+    self:_wake_sender()
 end
 
 function Endpoint:drain(_, key, generation)
@@ -126,8 +191,14 @@ function Endpoint:drain(_, key, generation)
         local code, done = rpc.call_no_timeout(address, "drain")
         assert(code == error_code.succ and done, "应用排空失败")
     end
+    -- 排空时尽力在超时内推完缓存通知，Gateway 不可达时由发送协程直接丢弃并结束等待。
+    local deadline = skynet.now() + DRAIN_FLUSH_TIMEOUT_TICKS
+    self:_wake_sender()
+    while (self.first <= self.last or self.sending) and skynet.now() < deadline do
+        skynet.sleep(1)
+    end
     self.drained = true
-    return self.last
+    return true
 end
 
 function Endpoint:finish(_, key, generation)
