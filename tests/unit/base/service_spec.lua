@@ -205,6 +205,7 @@ describe("service", function()
             { "etc/config.path", {
                 app_main = "./src/app_main.lua",
                 clusteragent = "./src/clusteragent.lua",
+                clustersender = "./src/clustersender.lua",
                 launcher = "./3rd/skynet/service/launcher.lua",
                 debug_console = "./3rd/skynet/service/debug_console.lua",
                 ["database.base"] = "./src/service/init.lua",

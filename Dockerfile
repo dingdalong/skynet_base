@@ -29,7 +29,7 @@ COPY server/server_template/3rd/luaposix/LICENSE /usr/share/doc/luaposix/copyrig
 COPY common/enum ../../common/enum
 COPY server/server_template/etc/config.path server/server_template/etc/export_path.lua ./etc/
 COPY server/server_template/src/lualib ./src/lualib
-COPY server/server_template/src/clusteragent.lua ./src/
+COPY server/server_template/src/clusteragent.lua server/server_template/src/clustersender.lua ./src/
 COPY server/server_template/src/service/init.lua ./src/service/init.lua
 COPY server/server_template/src/service/database ./src/service/database
 COPY server/server_template/deploy/check_protocol.lua server/server_template/deploy/check_modules.lua server/server_template/deploy/stamp-version.sh ./deploy/

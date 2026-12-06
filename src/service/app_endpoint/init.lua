@@ -39,7 +39,6 @@ local Endpoint = class()
 Endpoint.commands = {
     hello = true,
     request = true,
-    disconnect = true,
     publish = true,
     drain = true,
     finish = true,
@@ -202,24 +201,17 @@ function Endpoint:hello(_, key)
     return self.app, self.generation, #self.workers.addresses, self.version
 end
 
-function Endpoint:request(_, key, generation, identity, connection, body, draining)
+function Endpoint:request(_, key, generation, identity, body)
     check_key(key)
     assert(generation == self.generation, "应用代次已失效")
     local name, args = self.codec:decode_body(body, "Req")
     local code, result = rpc.call_no_timeout(self.workers:select(identity.username), "handle_request",
-        identity, connection, name, args, self.draining or draining)
+        identity, name, args)
     assert(code == error_code.succ and type(result) == "table", "应用请求处理失败")
     return self.codec:encode_body(name:gsub("Req$", "Res"), result)
 end
 
-function Endpoint:disconnect(_, key, generation, identity, connection)
-    check_key(key)
-    if generation == self.generation then
-        rpc.send(self.workers:select(identity.username), "disconnect", identity, connection)
-    end
-end
-
-function Endpoint:publish(context, username, name, args, connection)
+function Endpoint:publish(context, username, name, args)
     assert(context.source == self.workers:select(username) and name:sub(-3) == "Ntf", "应用通知来源无效")
     local payload = self.codec:encode_body(name, args)
     if self.last - self.first + 1 >= MAX_QUEUE_SIZE then
@@ -232,7 +224,7 @@ function Endpoint:publish(context, username, name, args, connection)
         end
     end
     self.last = self.last + 1
-    self.queue[self.last] = { username = username, connection = connection, body = payload }
+    self.queue[self.last] = { username = username, body = payload }
     self:_wake_sender()
 end
 

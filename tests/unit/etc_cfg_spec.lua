@@ -208,6 +208,7 @@ describe("config.loader", function()
         assert.are.equal(0, built.cluster.port)
         assert.is_true(built.cluster.exposed[".app_endpoint"].commands.hello)
         assert.is_true(built.cluster.exposed[".app_endpoint"].commands.finish)
+        assert.is_nil(built.cluster.exposed[".app_endpoint"].commands.disconnect)
         assert.is_nil(built.cluster.exposed[".app_endpoint"].commands.events)
         assert.is_nil(built.cluster.exposed[".app_endpoint"].require_app_key)
 

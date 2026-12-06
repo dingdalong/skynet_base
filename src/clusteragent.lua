@@ -1,5 +1,8 @@
 local skynet = require("skynet")
+local socket = require("skynet.socket")
 local config = require("etc.cfg")
+-- 统一大小包发送优先级，避免 >32 KiB 跨节点大响应被小包插队乱序或饿死。
+socket.lwrite = socket.write
 local remote = setmetatable({}, { __index = skynet })
 local exposed = (config.cluster and config.cluster.exposed) or {}
 

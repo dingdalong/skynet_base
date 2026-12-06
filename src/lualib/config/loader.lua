@@ -263,7 +263,6 @@ function Loader.app_cluster()
                 commands = {
                     hello = true,
                     request = true,
-                    disconnect = true,
                     drain = true,
                     finish = true,
                 },

@@ -75,13 +75,15 @@ describe("app_endpoint 直推通知与排空", function()
                             key = key,
                             user = item.username,
                             body = item.body,
-                            conn = item.connection,
                         }
                     end
                     return error_code.succ, true
                 end,
-                call_no_timeout = function(_, command)
+                call_no_timeout = function(_, command, identity, name, args)
                     if command == "drain" then return error_code.succ, true end
+                    if command == "handle_request" then
+                        return error_code.succ, { v = identity.username .. ":" .. name, args = args }
+                    end
                     return error_code.succ
                 end,
                 send = function() return error_code.succ end,
@@ -100,7 +102,7 @@ describe("app_endpoint 直推通知与排空", function()
 
     it("publish 只入有界队列，队满丢最旧且不阻塞业务协程；网关就绪后独立协程直推", function()
         for index = 1, 4100 do
-            endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = index }, "c1")
+            endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = index })
         end
         assert.are.equal(4096, endpoint.last - endpoint.first + 1)
         assert.are.equal("EchoNtf:5", endpoint.queue[endpoint.first].body)
@@ -116,9 +118,15 @@ describe("app_endpoint 直推通知与排空", function()
         assert.are.equal("gen-1", published[1].gen)
     end)
 
+    it("request 仅按用户身份路由至工作服务且不再透传连接 ID 或 draining", function()
+        local reply = endpoint:request({}, "app-secret", "gen-1", { username = "alice", user_id = "u1" }, "EchoReq")
+        assert.are.equal("EchoRes:alice:EchoReq", reply)
+        assert.is_nil(endpoint.commands.disconnect)
+    end)
+
     it("单批载荷超过 192 KiB 时自动拆批，避免单次集群消息过大", function()
-        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = string.rep("a", 120 * 1024) }, "c1")
-        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = string.rep("b", 120 * 1024) }, "c1")
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = string.rep("a", 120 * 1024) })
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = string.rep("b", 120 * 1024) })
         endpoint:_set_gateway("127.0.0.1:18082")
         assert.are.equal(2, #published)
         assert.same({ 1, 1 }, batches)
@@ -127,12 +135,12 @@ describe("app_endpoint 直推通知与排空", function()
     it("Gateway 推送失败后重置代理，下次心跳恢复后继续推送且 drain 推完队列", function()
         endpoint:_set_gateway("127.0.0.1:18082")
         fail_publish = true
-        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = 1 }, "c1")
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = 1 })
         assert.is_nil(endpoint.gateway)
         assert.same({ gateway = false }, reloads[#reloads])
 
         fail_publish = false
-        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = 2 }, "c1")
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = 2 })
         assert.are.equal(0, #published)
         endpoint:_set_gateway("127.0.0.1:18082")
         assert.are.equal(1, #published)
