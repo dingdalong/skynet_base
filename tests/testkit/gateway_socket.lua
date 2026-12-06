@@ -1,7 +1,9 @@
-local Fragments = require("network.fragments")
+local Frame = require("network.frame")
 local class = require("class")
 local skynet = require("skynet")
 local websocket = require("http.websocket")
+local httpc = require("http.httpc")
+local cjson = require("cjson")
 local crypt = require("skynet.crypt")
 local Protocol = require("testkit.wire_protocol")
 local support = require("testkit.support")
@@ -19,7 +21,6 @@ local support = require("testkit.support")
 local AgentSocket = class()
 
 function AgentSocket:ctor(url)
-    self.maximum = Fragments.size
     self.url = url
     self.id = nil
     self.protocol = Protocol:new()
@@ -32,7 +33,6 @@ function AgentSocket:ctor(url)
 end
 
 function AgentSocket:_read()
-    local state = {}
     local ok, failure = xpcall(function()
         while not self.closed do
             local data, close_payload = websocket.read(self.id)
@@ -41,13 +41,9 @@ function AgentSocket:_read()
                 self.closed = true
                 return
             end
-            local packet, oversized = Fragments.receive(state, data, self.maximum)
-            assert(not oversized, oversized)
-            if packet then
-                local message_id, name, payload = self.protocol:decode_msg(packet)
-                if name == "LoginRes" and payload.ret == 1 then self.maximum = payload.max_message_bytes end
-                self.events[#self.events + 1] = { name = name, message_id = message_id, payload = payload }
-            end
+            assert(#data <= Frame.max_bytes, "收到超过单帧上限的消息")
+            local message_id, name, payload = self.protocol:decode_msg(data)
+            self.events[#self.events + 1] = { name = name, message_id = message_id, payload = payload }
         end
     end, debug.traceback)
     if not ok and not self.closed then
@@ -77,9 +73,9 @@ function AgentSocket:send_frame(data, format)
 end
 
 function AgentSocket:send_request(id, name, args)
-    Fragments.write(self.protocol:encode_msg(id, name, args or {}), self.maximum, function(part)
-        self:send_frame(part)
-    end)
+    local packet = self.protocol:encode_msg(id, name, args or {})
+    assert(#packet <= Frame.max_bytes, "业务消息超过单帧上限")
+    self:send_frame(packet)
 end
 
 function AgentSocket:wait_for(predicate, timeout_ticks)
@@ -146,18 +142,53 @@ local M = { AgentSocket = AgentSocket }
 
 M.fixture_password = "isolated-fixture-password"
 
-function M.open_account(url, username, password, create)
-    local client = AgentSocket:new(url):connect()
-    local result = client:request("LoginReq", { username = username, password = password })
-    if result.ret ~= 1 and create then
-        client:close()
-        client = AgentSocket:new(url):connect()
-        result = client:request("LoginReq", { username = username, registration = { password = password } })
+---@param url string
+---@param action string
+---@param payload table?
+---@param opts { cookie?: string, bearer?: string, bearer_mode?: boolean, headers?: table }?
+function M.auth_post(url, action, payload, opts)
+    opts = opts or {}
+    local host = assert(url:match("^ws://([^/]+)") or url:match("^http://([^/]+)"), "无法解析网关地址: " .. tostring(url))
+    local recv = {}
+    local headers = {
+        ["content-type"] = "application/json",
+        ["x-skynet-auth"] = "1",
+    }
+    if opts.bearer_mode then headers["x-skynet-auth-mode"] = "bearer" end
+    if opts.bearer then headers.authorization = "Bearer " .. opts.bearer end
+    if opts.cookie then headers.cookie = opts.cookie end
+    for k, v in pairs(opts.headers or {}) do headers[k] = v end
+    local status, body = httpc.request("POST", host, "/auth/" .. action, recv, headers,
+        payload and cjson.encode(payload) or "")
+    local ok, decoded = pcall(cjson.decode, body)
+    return status, ok and decoded or body, recv["set-cookie"]
+end
+
+function M.open_account(url, username, password, create, opts)
+    opts = opts or {}
+    local status, auth = M.auth_post(url, "login", {
+        username = username,
+        password = password,
+        remember_me = opts.remember_me == true,
+    }, { bearer_mode = true })
+    if (status ~= 200 or not auth or auth.ok ~= true) and create then
+        status, auth = M.auth_post(url, "register", {
+            username = username,
+            password = password,
+            bootstrap_key = opts.bootstrap_key,
+            remember_me = opts.remember_me == true,
+        }, { bearer_mode = true })
     end
+    if status ~= 200 or not auth or auth.ok ~= true then
+        error("HTTP 认证失败 status=" .. tostring(status) .. " msg=" .. tostring(auth and auth.message), 2)
+    end
+    local client = AgentSocket:new(url):connect()
+    local result = client:request("LoginReq", { ticket = auth.ticket })
     if result.ret ~= 1 then
         client:close()
         error("登录失败 ret=" .. tostring(result.ret), 2)
     end
+    client.auth_token = auth.token
     return client, result
 end
 

@@ -90,8 +90,8 @@ describe("protobuf", function()
 
         assert_round_trip(
             "skynet.agent.v1.LoginReq",
-            { username = "alice" },
-            { username = "alice", remember_me = false })
+            { ticket = "alice" },
+            { ticket = "alice" })
         assert_round_trip("skynet.agent.v1.AgentChatReq", {
             session_id = "session-1",
             text = "你好",
@@ -166,8 +166,8 @@ describe("protobuf", function()
         local message_id, name, args = protocol:decode_msg(login_request)
         assert.are.equal(1, message_id)
         assert.are.equal("LoginReq", name)
-        assert.are.equal("alice", args.username)
-        assert.are.equal(login_request, protocol:encode_msg(1, "LoginReq", { username = "alice" }))
+        assert.are.equal("alice", args.ticket)
+        assert.are.equal(login_request, protocol:encode_msg(1, "LoginReq", { ticket = "alice" }))
         local expectations = {
             chat_request = "AgentChatReq",
             chat_first_request = "AgentChatReq",
@@ -226,7 +226,7 @@ describe("protobuf", function()
         assert.is_true(protobuf.load(AGENT_PROTO_DIR))
         protocol:init()
         for _, sample in ipairs({
-            { vectors.login_request, 1, "LoginReq", { username = "alice" } },
+            { vectors.login_request, 1, "LoginReq", { ticket = "alice" } },
             { vectors.chat_request, 2, "AgentChatReq", { session_id = "session-1", text = "你好" } },
         }) do
             local frame = decode_hex(sample[1])

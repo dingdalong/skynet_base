@@ -3,6 +3,7 @@ local Frame = {
     response = 2,
     notification = 3,
     routing_error = 4,
+    max_bytes = 256 * 1024,
     reserved_apps = {
         login = true,
         ["app-center"] = true,
