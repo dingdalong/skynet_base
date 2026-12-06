@@ -30,7 +30,7 @@ local function common_config()
             },
             key_file = "./gateway.key",
             exposed = {
-                [".router"] = { commands = { update = true, publish = true } },
+                [".router"] = { commands = { update = true, publish_batch = true } },
             },
         },
     }
