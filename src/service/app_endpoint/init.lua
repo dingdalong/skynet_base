@@ -10,6 +10,8 @@ local log = require("log")
 local error_code = require("error_code")
 
 local MAX_QUEUE_SIZE = 4096
+local MAX_PUBLISH_BATCH = 32
+local MAX_PUBLISH_BATCH_BYTES = 192 * 1024
 local PUBLISH_TIMEOUT_TICKS = 200
 local DRAIN_FLUSH_TIMEOUT_TICKS = 500
 
@@ -102,23 +104,32 @@ end
 
 function Endpoint:_sender_step()
     if self.first <= self.last and self.gateway then
-        local item = self.queue[self.first]
-        self.queue[self.first] = nil
-        self.first = self.first + 1
+        local batch, bytes = {}, 0
+        while self.first <= self.last and #batch < MAX_PUBLISH_BATCH do
+            local item = self.queue[self.first]
+            local size = #item.body
+            if #batch > 0 and bytes + size > MAX_PUBLISH_BATCH_BYTES then
+                break
+            end
+            self.queue[self.first] = nil
+            self.first = self.first + 1
+            batch[#batch + 1] = item
+            bytes = bytes + size
+        end
         local gateway, endpoint = self.gateway, self.gateway_endpoint
         self.sending = true
-        local code, accepted = rpc.call_timeout(PUBLISH_TIMEOUT_TICKS, gateway, "publish",
-            self.app, self.generation, config.application.key,
-            item.username, item.body, item.connection)
+        local code, accepted = rpc.call_timeout(PUBLISH_TIMEOUT_TICKS, gateway, "publish_batch",
+            self.app, self.generation, config.application.key, batch)
         self.sending = false
         if code ~= error_code.succ then
-            log.failure("app_endpoint", "publish app=" .. tostring(self.app), "code=" .. tostring(code))
+            log.failure("app_endpoint", "publish app=" .. tostring(self.app),
+                string.format("code=%s count=%d", tostring(code), #batch))
             if not self.closed then
                 self:_reset_gateway(endpoint)
             end
         elseif accepted == false then
             log.failure("app_endpoint", "publish rejected app=" .. tostring(self.app),
-                "username=" .. tostring(item.username))
+                "count=" .. tostring(#batch))
         end
     else
         if self.draining and not self.gateway then

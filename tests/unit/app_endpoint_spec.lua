@@ -2,10 +2,10 @@ local Scope = require("testkit.modules")
 local error_code = require("error_code")
 
 describe("app_endpoint 直推通知与排空", function()
-    local scope, endpoint, published, reloads, forked, logs, sender_co, now_ticks, fail_publish, center_fail
+    local scope, endpoint, published, batches, reloads, forked, logs, sender_co, now_ticks, fail_publish, center_fail
 
     before_each(function()
-        published, reloads, forked, logs = {}, {}, {}, {}
+        published, batches, reloads, forked, logs = {}, {}, {}, {}, {}
         sender_co, now_ticks, fail_publish, center_fail = nil, 100, false, false
         scope = Scope.new({
             ["app_endpoint"] = false,
@@ -63,11 +63,21 @@ describe("app_endpoint 直推通知与排空", function()
                     if command == "register" then return error_code.succ, true, "127.0.0.1:18082" end
                     return error_code.succ
                 end,
-                call_timeout = function(_, address, command, app, gen, key, user, body, conn)
+                call_timeout = function(_, address, command, app, gen, key, items)
                     assert.are.equal(80, address)
-                    assert.are.equal("publish", command)
+                    assert.are.equal("publish_batch", command)
                     if fail_publish then return error_code.call_fail end
-                    published[#published + 1] = { app = app, gen = gen, key = key, user = user, body = body, conn = conn }
+                    batches[#batches + 1] = #items
+                    for _, item in ipairs(items) do
+                        published[#published + 1] = {
+                            app = app,
+                            gen = gen,
+                            key = key,
+                            user = item.username,
+                            body = item.body,
+                            conn = item.connection,
+                        }
+                    end
                     return error_code.succ, true
                 end,
                 call_no_timeout = function(_, command)
@@ -98,10 +108,20 @@ describe("app_endpoint 直推通知与排空", function()
 
         endpoint:_set_gateway("127.0.0.1:18082")
         assert.are.equal(4096, #published)
+        assert.are.equal(128, #batches)
+        assert.are.equal(32, batches[1])
         assert.are.equal("EchoNtf:5", published[1].body)
         assert.are.equal("EchoNtf:4100", published[4096].body)
         assert.are.equal("app-secret", published[1].key)
         assert.are.equal("gen-1", published[1].gen)
+    end)
+
+    it("单批载荷超过 192 KiB 时自动拆批，避免单次集群消息过大", function()
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = string.rep("a", 120 * 1024) }, "c1")
+        endpoint:publish({ source = 10 }, "alice", "EchoNtf", { v = string.rep("b", 120 * 1024) }, "c1")
+        endpoint:_set_gateway("127.0.0.1:18082")
+        assert.are.equal(2, #published)
+        assert.same({ 1, 1 }, batches)
     end)
 
     it("Gateway 推送失败后重置代理，下次心跳恢复后继续推送且 drain 推完队列", function()
