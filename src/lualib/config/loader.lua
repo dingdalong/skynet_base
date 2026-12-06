@@ -122,6 +122,22 @@ end
 ---@param value any
 ---@param field string
 ---@return string
+function Loader.endpoint_field(value, field)
+    local endpoint = Loader.string_field(value, field)
+    local host, raw_port = endpoint:match("^(%[[%x:]+%]):(%d+)$")
+    if not host then
+        host, raw_port = endpoint:match("^([^:%s]+):(%d+)$")
+    end
+    local port = raw_port and math.tointeger(raw_port) or nil
+    if not host or not port or port < 1 or port > 65535 then
+        error(string.format("服务器配置 %s 必须是合法的 host:port 地址", field))
+    end
+    return endpoint
+end
+
+---@param value any
+---@param field string
+---@return string
 function Loader.safe_absolute_path(value, field)
     local path = Loader.string_field(value, field)
     assert(
@@ -296,7 +312,7 @@ local function validate_cluster(cluster)
         local peers = Loader.table_field(cluster.peers, "cluster.peers")
         for peer_name, endpoint in pairs(peers) do
             Loader.string_field(peer_name, "cluster.peers key")
-            Loader.string_field(endpoint, "cluster.peers." .. peer_name)
+            Loader.endpoint_field(endpoint, "cluster.peers." .. peer_name)
         end
     end
     if cluster.exposed ~= nil then
@@ -325,8 +341,9 @@ local function validate_template(config)
         else
             Loader.string_field(database.service, "database.service")
         end
-        if database.password then
-            for _, key in ipairs({ "name", "authdb", "username", "password" }) do
+        if database.password ~= nil then
+            Loader.string_field(database.password, "database.password")
+            for _, key in ipairs({ "name", "authdb", "username" }) do
                 Loader.string_field(database[key], "database." .. key)
             end
         end

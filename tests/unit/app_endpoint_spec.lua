@@ -2,13 +2,17 @@ local Scope = require("testkit.modules")
 local error_code = require("error_code")
 
 describe("app_endpoint 直推通知与排空", function()
-    local scope, endpoint, published, reloads, forked, sender_co, now_ticks, fail_publish
+    local scope, endpoint, published, reloads, forked, logs, sender_co, now_ticks, fail_publish, center_fail
 
     before_each(function()
-        published, reloads, forked = {}, {}, {}
-        sender_co, now_ticks, fail_publish = nil, 100, false
+        published, reloads, forked, logs = {}, {}, {}, {}
+        sender_co, now_ticks, fail_publish, center_fail = nil, 100, false, false
         scope = Scope.new({
             ["app_endpoint"] = false,
+            log = {
+                info = function() end,
+                failure = function(_, tag, detail) logs[#logs + 1] = { tag = tag, detail = detail } end,
+            },
             ["etc.cfg"] = {
                 application = { key = "app-secret" },
             },
@@ -31,7 +35,10 @@ describe("app_endpoint 直推通知与排空", function()
                 register = function() end,
                 reload = function(cfg) reloads[#reloads + 1] = cfg end,
                 proxy = function(node, name)
-                    if node == "center" then return 70 end
+                    if node == "center" then
+                        if center_fail then error("center unavailable") end
+                        return 70
+                    end
                     if node == "gateway" and name == "@gateway" then return 80 end
                 end,
             },
@@ -113,5 +120,21 @@ describe("app_endpoint 直推通知与排空", function()
 
         assert.is_true(endpoint:drain({}, "app-secret", "gen-1"))
         assert.is_true(endpoint.drained)
+    end)
+
+    it("center 代理首次不可用时在心跳循环惰性重试，且 _reset_gateway 不误清已切换的新地址", function()
+        center_fail = true
+        endpoint:_heartbeat_once()
+        assert.is_nil(endpoint.center)
+        assert.is_true(#logs >= 1)
+
+        center_fail = false
+        endpoint:_heartbeat_once()
+        assert.are.equal(70, endpoint.center)
+        assert.are.equal("127.0.0.1:18082", endpoint.gateway_endpoint)
+
+        endpoint:_reset_gateway("127.0.0.1:19999")
+        assert.are.equal("127.0.0.1:18082", endpoint.gateway_endpoint)
+        assert.are.equal(80, endpoint.gateway)
     end)
 end)

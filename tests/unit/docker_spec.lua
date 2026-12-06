@@ -105,6 +105,35 @@ describe("Docker 原生 Unix socket HTTP 客户端与命令执行", function()
             assert.is_nil(engine.inspect("missing", true))
         end)
 
+        it("create 遇到 404 抛错，分块解码接受扩展参数并拒绝畸形块头或溢出", function()
+            start_mock_server(function(listener)
+                for _ = 1, 4 do
+                    local fd = assert(socket.accept(listener))
+                    local head = read_http_request(fd)
+                    local method, path = head:match("^(%u+)%s+(%S+)")
+                    if method == "POST" and path == engine.api .. "/containers/create?name=no-image" then
+                        local reply = '{"message":"No such image"}'
+                        unistd.write(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: " .. #reply .. "\r\n\r\n" .. reply)
+                    elseif method == "GET" and path == engine.api .. "/chunk-ext" then
+                        unistd.write(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            .. 'a;ext=1\r\n{"chunked"\r\n6\r\n:true}\r\n0\r\n\r\n')
+                    elseif method == "GET" and path == engine.api .. "/chunk-junk" then
+                        unistd.write(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            .. '5 junk\r\nhello\r\n0\r\n\r\n')
+                    elseif method == "GET" and path == engine.api .. "/chunk-overflow" then
+                        unistd.write(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            .. 'FFFFFFFFFFFFFFFF\r\nhello\r\n0\r\n\r\n')
+                    end
+                    unistd.close(fd)
+                end
+            end)
+
+            assert.has_error(function() engine.create("no-image", { Image = "missing:latest" }) end)
+            assert.are.same({ chunked = true }, engine.request("GET", "/chunk-ext"))
+            assert.has_error(function() engine.request("GET", "/chunk-junk") end)
+            assert.has_error(function() engine.request("GET", "/chunk-overflow") end)
+        end)
+
         it("wait 正常返回退出码，超时返回 nil", function()
             start_mock_server(function(listener)
                 local fd1 = assert(socket.accept(listener))

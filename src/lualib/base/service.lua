@@ -112,11 +112,9 @@ function Service:invoke(context, command, ...)
         return succeeded and error_code.succ or error_code.call_fail, succeeded
     end
     local allowed = self.instance.commands[command] == true
-    local initializing = self.state == "initializing" and self.instance.initializing_commands
-        and self.instance.initializing_commands[command]
     local cleanup = (self.state == "closing" or self.close_result ~= nil) and self.instance.closing_commands
         and self.instance.closing_commands[command]
-    if not allowed or (self.state ~= "ready" and not initializing and not cleanup) then
+    if not allowed or (self.state ~= "ready" and not cleanup) then
         log.info(SERVICE_NAME, "dispatch", "拒绝命令 command=%s state=%s", tostring(command), self.state)
         return error_code.invalid_command
     end

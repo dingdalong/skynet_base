@@ -26,26 +26,55 @@ local function remaining_ms(deadline)
     return left > 0 and left or 0
 end
 
-local function parse_chunked(raw)
-    local out, pos = {}, 1
+local function decode_chunks(state, data)
+    if data and #data > 0 then
+        state.buf = state.buf .. data
+    end
     while true do
-        local line_end = raw:find("\r\n", pos, true)
-        if not line_end then return nil, false end
-        local size_str = raw:sub(pos, line_end - 1):match("^%s*([0-9a-fA-F]+)")
-        local size = size_str and tonumber(size_str, 16)
-        if not size then return nil, true end
-        pos = line_end + 2
-        if size == 0 then
-            local tail = raw:sub(pos)
-            if tail == "\r\n" or tail:find("\r\n\r\n", 1, true) then
-                return table.concat(out), false
+        if state.phase == "size" then
+            local line_end = state.buf:find("\r\n", state.pos, true)
+            if not line_end then
+                if state.pos > 1 then
+                    state.buf = state.buf:sub(state.pos)
+                    state.pos = 1
+                end
+                return nil, false
+            end
+            local line = state.buf:sub(state.pos, line_end - 1)
+            local size_str = line:match("^%s*([0-9a-fA-F]+)%s*$")
+                or line:match("^%s*([0-9a-fA-F]+)%s*;.*$")
+            if not size_str or #size_str > 12 then return nil, true end
+            local size = tonumber(size_str, 16)
+            if not size or size < 0 or size > MAX_RESPONSE_BYTES then return nil, true end
+            state.pos = line_end + 2
+            if size == 0 then
+                state.phase = "trailer"
+            else
+                state.need = size
+                state.phase = "data"
+            end
+        elseif state.phase == "data" then
+            local need = state.need
+            if state.pos + need + 1 > #state.buf then
+                if state.pos > 1 then
+                    state.buf = state.buf:sub(state.pos)
+                    state.pos = 1
+                end
+                return nil, false
+            end
+            if state.buf:sub(state.pos + need, state.pos + need + 1) ~= "\r\n" then
+                return nil, true
+            end
+            state.out[#state.out + 1] = state.buf:sub(state.pos, state.pos + need - 1)
+            state.pos = state.pos + need + 2
+            state.phase = "size"
+        else
+            local tail = state.buf:sub(state.pos)
+            if tail:sub(1, 2) == "\r\n" or tail:find("\r\n\r\n", 1, true) then
+                return table.concat(state.out), false
             end
             return nil, false
         end
-        if pos + size + 1 > #raw then return nil, false end
-        if raw:sub(pos + size, pos + size + 1) ~= "\r\n" then return nil, true end
-        out[#out + 1] = raw:sub(pos, pos + size - 1)
-        pos = pos + size + 2
     end
 end
 
@@ -112,22 +141,22 @@ local function http_request(method, path, payload, timeout_sec)
     end
 
     local chunks, total = {}, 0
-    local status, headers, body_start, content_length, is_chunked
+    local status, headers, body_start, content_length, is_chunked, chunk_state
     local eof = false
     while not eof do
         if status then
             if status == 204 or status == 304 or method == "HEAD" then
                 return status, ""
             end
-            local body_len = total - body_start + 1
-            if content_length and body_len >= content_length then
-                local raw = table.concat(chunks)
-                return status, raw:sub(body_start, body_start + content_length - 1)
+            if content_length then
+                local body_len = total - body_start + 1
+                if body_len >= content_length then
+                    local raw = table.concat(chunks)
+                    return status, raw:sub(body_start, body_start + content_length - 1)
+                end
             end
-            if is_chunked and body_len >= 5 then
-                local raw = table.concat(chunks)
-                chunks = { raw }
-                local decoded, invalid = parse_chunked(raw:sub(body_start))
+            if chunk_state then
+                local decoded, invalid = decode_chunks(chunk_state, nil)
                 assert(not invalid, "Docker 分块响应格式无效")
                 if decoded ~= nil then return status, decoded end
             end
@@ -147,8 +176,8 @@ local function http_request(method, path, payload, timeout_sec)
             elseif data then
                 total = total + #data
                 assert(total <= MAX_RESPONSE_BYTES, "Docker 响应体超过上限")
-                chunks[#chunks + 1] = data
                 if not status then
+                    chunks[#chunks + 1] = data
                     local combined = table.concat(chunks)
                     chunks = { combined }
                     local sep = combined:find("\r\n\r\n", 1, true)
@@ -157,7 +186,16 @@ local function http_request(method, path, payload, timeout_sec)
                         body_start = sep + 4
                         local te = headers["transfer-encoding"]
                         is_chunked = te ~= nil and te:lower():find("chunked", 1, true) ~= nil
-                        if not is_chunked and headers["content-length"] then
+                        if is_chunked then
+                            chunk_state = {
+                                phase = "size",
+                                buf = combined:sub(body_start),
+                                pos = 1,
+                                out = {},
+                                need = 0,
+                            }
+                            chunks = {}
+                        elseif headers["content-length"] then
                             content_length = assert(math.tointeger(headers["content-length"]),
                                 "Docker Content-Length 无效")
                             assert(content_length >= 0, "Docker Content-Length 无效")
@@ -165,6 +203,12 @@ local function http_request(method, path, payload, timeout_sec)
                     else
                         assert(#combined < 65536, "Docker 响应头过长")
                     end
+                elseif chunk_state then
+                    local decoded, invalid = decode_chunks(chunk_state, data)
+                    assert(not invalid, "Docker 分块响应格式无效")
+                    if decoded ~= nil then return status, decoded end
+                else
+                    chunks[#chunks + 1] = data
                 end
             elseif read_code ~= errno.EINTR and read_code ~= errno.EAGAIN and read_code ~= errno.EWOULDBLOCK then
                 error("Docker 响应读取失败: " .. tostring(read_err))
@@ -174,13 +218,13 @@ local function http_request(method, path, payload, timeout_sec)
 
     assert(status, "Docker 连接在返回响应头前关闭")
     if status == 204 or status == 304 or method == "HEAD" then return status, "" end
-    local raw = table.concat(chunks)
-    local body = raw:sub(body_start)
-    if is_chunked then
-        local decoded, invalid = parse_chunked(body)
+    if chunk_state then
+        local decoded, invalid = decode_chunks(chunk_state, nil)
         assert(decoded ~= nil and not invalid, "Docker 分块响应不完整")
         return status, decoded
     end
+    local raw = table.concat(chunks)
+    local body = raw:sub(body_start)
     if content_length then
         assert(#body >= content_length, "Docker 响应体被截断")
         return status, body:sub(1, content_length)
@@ -192,7 +236,7 @@ function M.request(method, path, body, missing, timeout)
     local payload = body ~= nil and json.encode(body) or nil
     local status, raw = http_request(method, path, payload, timeout or 30)
     assert(status, "Docker 请求超时: " .. method .. " " .. path)
-    if missing and status == 404 then return nil end
+    if missing == true and status == 404 then return nil end
     if missing == "conflict" and status == 409 then return nil, 409 end
     assert(status >= 200 and status < 300 or status == 304,
         string.format("Docker %s %s HTTP %s%s", method, path, tostring(status),

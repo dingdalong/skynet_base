@@ -59,21 +59,14 @@ describe("service", function()
         runtime:dispatch(0, 9, "echo", 1)
         assert.is_nil(result)
     end)
-    it("初始化期间仅放行显式登记的命令", function()
-        instance.commands.sync_routes = true
-        instance.initializing_commands = { sync_routes = true }
-        instance.sync_routes = function(_, context) return context.source end
+    it("初始化期间拒绝业务命令直至就绪", function()
         instance.init = function() coroutine.yield() end
-        assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "sync_routes"))
         local starting = coroutine.create(function() runtime:invoke({ source = 9 }, "init", {}) end)
         assert.is_true(coroutine.resume(starting))
         assert.are.equal("initializing", select(2, runtime:invoke({}, "status")))
         assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "echo"))
-        assert.same(table.pack(error_code.succ, 8),
-            table.pack(runtime:invoke({ source = 8 }, "sync_routes")))
         assert.is_true(coroutine.resume(starting))
-        runtime:invoke({ source = 9 }, "close")
-        assert.are.equal(error_code.invalid_command, runtime:invoke({ source = 8 }, "sync_routes"))
+        assert.same(table.pack(error_code.succ, 8), table.pack(runtime:invoke({ source = 8 }, "echo")))
     end)
     it("关闭由所有者发起，重复调用仅释放一次", function()
         runtime:invoke({ source = 9 }, "init", {})

@@ -65,7 +65,7 @@ static int make_directory_removable(lua_State *L) {
     return 0;
 }
 static int apply_patch(lua_State *L) {
-    char *result = ar_patch(luaL_checkstring(L, 1), luaL_checkstring(L, 2), 0);
+    char *result = ar_patch(luaL_checkstring(L, 1), luaL_checkstring(L, 2));
     if (!result)
         return luaL_error(L, "patch: %s", strerror(errno));
     lua_pushstring(L, result);
@@ -73,7 +73,7 @@ static int apply_patch(lua_State *L) {
     return 1;
 }
 static int prepare_patch(lua_State *L) {
-    char *result = ar_prepare_patch(luaL_checkstring(L, 1), luaL_checkstring(L, 2), 0);
+    char *result = ar_prepare_patch(luaL_checkstring(L, 1), luaL_checkstring(L, 2));
     if (!result)
         return luaL_error(L, "patch: %s", strerror(errno));
     lua_pushstring(L, result);

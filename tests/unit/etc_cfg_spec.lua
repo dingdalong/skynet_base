@@ -1,5 +1,4 @@
 local loader = require("config.loader")
-local lfs = require("lfs")
 
 ---@param value any
 ---@return any
@@ -193,6 +192,9 @@ describe("config.loader", function()
         assert_build_error(function(common) common.database.port = 65536 end, "database.port")
         assert_build_error(function(common) common.database.service = "" end, "database.service")
         assert_build_error(function(common)
+            common.database.password = false
+        end, "database.password")
+        assert_build_error(function(common)
             common.database.password = "secret"
             common.database.name = ""
         end, "database.name")
@@ -201,6 +203,7 @@ describe("config.loader", function()
     it("提供共享 app_cluster() 并校验 cluster 的端口、peers、key_file 与 exposed 白名单", function()
         local app_common = common_config()
         app_common.cluster = loader.app_cluster()
+        app_common.cluster.peers.v6 = "[::1]:18081"
         local built = loader.build(app_common, {})
         assert.are.equal(0, built.cluster.port)
         assert.is_true(built.cluster.exposed[".app_endpoint"].commands.hello)
@@ -210,10 +213,12 @@ describe("config.loader", function()
 
         assert_build_error(function(common) common.cluster.port = 70000 end, "cluster.port")
         assert_build_error(function(common) common.cluster.peers.center = "" end, "cluster.peers.center")
+        assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:abc" end, "cluster.peers.center")
+        assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:0" end, "cluster.peers.center")
+        assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:70000" end, "cluster.peers.center")
         assert_build_error(function(common) common.cluster.key_file = "" end, "cluster.key_file")
         assert_build_error(function(common)
             common.cluster.exposed[".router"].commands.update = "yes"
         end, "cluster.exposed.%.router.commands.update")
-        assert.is_table(lfs)
     end)
 end)

@@ -180,16 +180,22 @@ describe("hotfix_watch", function()
         assert.are.equal(0, #requests_sent)
     end)
 
-    it("支持多根目录并在单次请求出现模块名冲突时拒绝", function()
+    it("支持多根目录，仅模板根启用 lualib/base 短名并拦截模块名冲突", function()
         write(extra_root .. "/service/custom/init.lua", "return { version = 1 }")
         write(extra_root .. "/lualib/base/rpc.lua", "return { version = 2 }")
+        write(extra_root .. "/lualib/rpc.lua", "return { version = 3 }")
         local dual = require("helper.hotfix_watch"):new(node, { extra_root, root })
 
-        local status = dual:apply({ extra_root .. "/service/custom/init.lua", root .. "/service/worker/init.lua" })
+        local status = dual:apply({
+            extra_root .. "/service/custom/init.lua",
+            extra_root .. "/lualib/base/rpc.lua",
+            root .. "/lualib/base/rpc.lua",
+        })
         assert.are.equal("ok", status)
+        assert.same({ "base.rpc", "custom", "rpc" }, requests_sent[1][1][4])
 
         local conflict_status, conflict_summary = dual:apply({
-            extra_root .. "/lualib/base/rpc.lua",
+            extra_root .. "/lualib/rpc.lua",
             root .. "/lualib/base/rpc.lua",
         })
         assert.are.equal("rejected", conflict_status)
@@ -234,11 +240,12 @@ describe("hotfix_watch", function()
         assert.are.equal("rejected", watch:apply({ root .. "/lualib/base/rpc.lua" }))
     end)
 
-    it("构建期脚本 check_modules.lua 拦截多根目录模块名冲突", function()
+    it("构建期脚本 check_modules.lua 仅对模板根应用 base 短名并拦截冲突", function()
         write(extra_root .. "/service/custom/init.lua", "return {}")
+        write(extra_root .. "/lualib/base/rpc.lua", "return {}")
         local chunk = assert(loadfile("deploy/check_modules.lua", "t"))
         assert.has_no_error(function() chunk(extra_root, root) end)
-        write(extra_root .. "/lualib/base/rpc.lua", "return {}")
+        write(extra_root .. "/lualib/rpc.lua", "return {}")
         local ok, err = pcall(chunk, extra_root, root)
         assert.is_false(ok)
         assert.matches("模块名冲突", tostring(err))

@@ -110,7 +110,7 @@ local function load_candidate(module_name)
         error(string.format("查找热更新模块 %s 失败: %s", module_name, tostring(search_error)), 0)
     end
 
-    local chunk, load_error = loadfile(file_path, "bt")
+    local chunk, load_error = loadfile(file_path, "t")
     if not chunk then
         error(string.format("加载热更新模块 %s 失败: %s", module_name, tostring(load_error)), 0)
     end
@@ -133,10 +133,6 @@ local function clear_code_cache()
     end
 end
 
----@param module_names string[]
----@return boolean
----@return string|nil
----@return base.hotfix.Report|nil
 ---@param module_name string
 ---@return string?
 function hotfix.non_hotfixable(module_name)
