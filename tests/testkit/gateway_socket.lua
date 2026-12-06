@@ -54,8 +54,19 @@ function AgentSocket:_read()
     end
 end
 
-function AgentSocket:connect()
-    self.id = websocket.connect(self.url, nil, 500)
+function AgentSocket:connect(headers)
+    local request_headers = {}
+    if type(headers) == "table" then
+        for key, value in pairs(headers) do
+            request_headers[key] = value
+        end
+    end
+    -- Skynet http.websocket.connect 默认把不含端口的 host_addr 填入 Host，补齐 URL authority 以对齐浏览器/代理行为。
+    if request_headers.Host == nil then
+        local authority = self.url:match("^wss?://([^/]+)")
+        if authority then request_headers.Host = authority end
+    end
+    self.id = websocket.connect(self.url, request_headers, 500)
     skynet.fork(function() self:_read() end)
     return self
 end
@@ -182,13 +193,13 @@ function M.open_account(url, username, password, create, opts)
     if status ~= 200 or not auth or auth.ok ~= true then
         error("HTTP 认证失败 status=" .. tostring(status) .. " msg=" .. tostring(auth and auth.message), 2)
     end
-    local client = AgentSocket:new(url):connect()
-    local result = client:request("LoginReq", { ticket = auth.ticket })
-    if result.ret ~= 1 then
-        client:close()
-        error("登录失败 ret=" .. tostring(result.ret), 2)
-    end
+    local client = AgentSocket:new(url):connect({ Authorization = "Bearer " .. auth.token })
     client.auth_token = auth.token
+    local result = {
+        ret = 1,
+        identity = { username = auth.username, user_id = auth.user_id },
+        gateway_version = auth.gateway_version,
+    }
     return client, result
 end
 

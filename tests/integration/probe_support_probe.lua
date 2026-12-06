@@ -18,13 +18,13 @@ skynet.start(function()
             local ok, failure = websocket.accept(id, {
                 message = function(peer, data)
                     local message_id, _, payload = protocol:decode_msg(data)
-                    if payload.ticket == "close" then
+                    if payload.after == "close" then
                         websocket.close(peer, 1008, "expected")
-                    elseif payload.ticket == "corrupt" then
+                    elseif payload.after == "corrupt" then
                         websocket.write(peer, "\0\1", "binary")
-                    elseif payload.ticket == "reply" then
+                    elseif payload.after == "reply" then
                         local body = { ret = 1 }
-                        websocket.write(peer, protocol:encode_msg(message_id, "LoginRes", body), "binary")
+                        websocket.write(peer, protocol:encode_msg(message_id, "UserManagementListRes", body), "binary")
                     end
                 end,
                 close = function(peer) peers[peer] = nil end,
@@ -41,13 +41,13 @@ skynet.start(function()
     end
     local ok, failure = xpcall(function()
         local client = connect()
-        client:send_request(client:allocate_message_id(), "LoginReq", { ticket = "reply" })
+        client:send_request(client:allocate_message_id(), "UserManagementListReq", { after = "reply" })
         support.until_true(function() return #client.events == 1 end, "响应未进入待消费队列")
         support.equal(client:wait_for(function(event) return event.message_id == 1 end).payload.ret, 1)
         local waited, error_message = pcall(client.wait_for, client, function() return false end, 2)
         support.equal(waited, false)
         support.contains(error_message, "超时")
-        support.equal(client:request("LoginReq", { ticket = "reply" }).ret, 1,
+        support.equal(client:request("UserManagementListReq", { after = "reply" }).ret, 1,
             "超时后同一连接仍应能继续请求")
         client.next_message_id = 0xffffffff
         support.equal(client:allocate_message_id(), 0xffffffff)
@@ -55,12 +55,12 @@ skynet.start(function()
         client:close()
         client:close()
         local remote = connect()
-        remote:send_request(1, "LoginReq", { ticket = "close" })
+        remote:send_request(1, "UserManagementListReq", { after = "close" })
         local received = pcall(remote.wait_for, remote, function() return false end)
         support.equal(received, false, "远端关闭必须结束等待")
         support.equal(remote:wait_for_close(), 1008)
         local corrupt = connect()
-        corrupt:send_request(1, "LoginReq", { ticket = "corrupt" })
+        corrupt:send_request(1, "UserManagementListReq", { after = "corrupt" })
         received = pcall(corrupt.wait_for, corrupt, function() return false end)
         support.equal(received, false, "响应解码失败必须结束等待")
         assert(corrupt.failure, "响应解码失败必须保留错误")

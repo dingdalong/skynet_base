@@ -30,7 +30,7 @@ local function common_config()
             },
             key_file = "./gateway.key",
             exposed = {
-                [".router"] = { commands = { update = true, publish_batch = true } },
+                [".gateway"] = { commands = { update = true, publish_batch = true } },
             },
         },
     }
@@ -219,7 +219,7 @@ describe("config.loader", function()
         assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:70000" end, "cluster.peers.center")
         assert_build_error(function(common) common.cluster.key_file = "" end, "cluster.key_file")
         assert_build_error(function(common)
-            common.cluster.exposed[".router"].commands.update = "yes"
-        end, "cluster.exposed.%.router.commands.update")
+            common.cluster.exposed[".gateway"].commands.update = "yes"
+        end, "cluster.exposed.%.gateway.commands.update")
     end)
 end)

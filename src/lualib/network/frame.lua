@@ -5,7 +5,6 @@ local Frame = {
     routing_error = 4,
     max_bytes = 256 * 1024,
     reserved_apps = {
-        login = true,
         ["app-center"] = true,
         ["user-management"] = true,
     },

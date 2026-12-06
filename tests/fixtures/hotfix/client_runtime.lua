@@ -7,7 +7,9 @@ local function reload(address, ...)
 end
 
 -- inject 返回文本，探针据此确认 HOTFIX 调试 RPC 的布尔结果。
-if skynet.localname(".router") then reload(".router", "router") end
+if skynet.localname(".gateway") then
+    reload(".gateway", "gateway", "gateway.http_auth", "gateway.auth_store", "gateway.app_router")
+end
 local _, states = skynet.call(".main", "lua", "status")
 local count = 0
 for address in states:gmatch("(%.agent_%d+) :%x+ ready") do
@@ -15,5 +17,5 @@ for address in states:gmatch("(%.agent_%d+) :%x+ ready") do
         "agent.session", "agent.agent", "agent.run")
     count = count + 1
 end
-assert(count > 0 or skynet.localname(".router"))
+assert(count > 0 or skynet.localname(".gateway"))
 print("CLIENT_HOTFIX_OK")

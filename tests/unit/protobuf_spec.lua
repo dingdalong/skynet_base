@@ -89,9 +89,9 @@ describe("protobuf", function()
         protocol:init()
 
         assert_round_trip(
-            "skynet.agent.v1.LoginReq",
-            { ticket = "alice" },
-            { ticket = "alice" })
+            "skynet.agent.v1.UserManagementSelfReq",
+            {},
+            {})
         assert_round_trip("skynet.agent.v1.AgentChatReq", {
             session_id = "session-1",
             text = "你好",
@@ -106,11 +106,11 @@ describe("protobuf", function()
             cloud_project = "",
         })
 
-        local login_hash = hash.fnv1a32("skynet.agent.v1.LoginReq")
-        assert.are.equal("skynet.agent.v1.LoginReq", protocol.hash_to_entry[login_hash].full_name)
+        local self_hash = hash.fnv1a32("skynet.agent.v1.UserManagementSelfReq")
+        assert.are.equal("skynet.agent.v1.UserManagementSelfReq", protocol.hash_to_entry[self_hash].full_name)
         assert.are.equal(
-            "skynet.agent.v1.LoginReq",
-            protocol.short_name_to_entry.LoginReq.full_name
+            "skynet.agent.v1.UserManagementSelfReq",
+            protocol.short_name_to_entry.UserManagementSelfReq.full_name
         )
         local statuses = {}
         for name, value in pb.fields("skynet.agent.v1.MessageStatus") do
@@ -158,16 +158,9 @@ describe("protobuf", function()
         local vectors = load_protocol_vectors()
         assert.are.equal(hash.fnv1a32("skynet.agent.v1.AgentChatReq"), vectors.hashes.chat_req)
 
-        local login_request = decode_hex(vectors.frames.login_request)
-        local message_id, name, args = protocol:decode_msg(login_request)
-        assert.are.equal(1, message_id)
-        assert.are.equal("LoginReq", name)
-        assert.are.equal("alice", args.ticket)
-        assert.are.equal(login_request, protocol:encode_msg(1, "LoginReq", { ticket = "alice" }))
         local expectations = {
             chat_request = "AgentChatReq",
             chat_first_request = "AgentChatReq",
-            login_success = "LoginRes",
             message_accepted = "AgentChatRes",
             message_streaming = "AgentMessageDeltaNtf",
             message_completed = "AgentSessionUpdatedNtf",
@@ -178,7 +171,6 @@ describe("protobuf", function()
             local id, decoded_name, payload = protocol:decode_msg(decode_hex(vectors.frames[key]))
             assert.are.equal(expected, decoded_name)
             if expected:match("Ntf$") then assert.are.equal(0, id) end
-            if key == "login_success" then assert.are.equal("user-1", payload.identity.user_id) end
             if key == "chat_first_request" then
                 assert.are.equal("", payload.session_id)
                 assert.are.equal("model-1", payload.model_id)
@@ -196,12 +188,12 @@ describe("protobuf", function()
         assert.is_true(protobuf.load(AGENT_PROTO_DIR))
         protocol:init()
 
-        local args = protobuf.encode("skynet.agent.v1.LoginReq", {})
-        local invalid = string.pack(">BI4s1", 5, 1, "login") .. args
+        local args = protobuf.encode("skynet.agent.v1.UserManagementSelfReq", {})
+        local invalid = string.pack(">BI4s1", 5, 1, "user-management") .. args
         local ok, err = pcall(protocol.decode_msg, protocol, invalid)
         assert.is_false(ok)
         assert.matches("无效帧类别", tostring(err))
-        local unknown = require("network.frame").pack(1, 1, "login", string.pack(">I4", 123) .. args)
+        local unknown = require("network.frame").pack(1, 1, "user-management", string.pack(">I4", 123) .. args)
         ok, err = pcall(protocol.decode_msg, protocol, unknown)
         assert.is_false(ok)
         assert.matches("未知 protobuf 消息哈希", tostring(err))
@@ -210,9 +202,10 @@ describe("protobuf", function()
         assert.is_false(ok)
     end)
 
-    it("源码入口能收发登录、聊天和项目消息", function()
+    it("源码入口能收发平台管理、聊天和项目消息", function()
         local vectors = load_protocol_vectors().frames
         local requests = {
+            UserManagementSelfReq = {},
             AgentPreferenceSetReq = { model_id = "model-1" },
             AgentCloudProjectCreateReq = { name = "demo" },
             AgentCloudProjectCreatedNtf = { name = "demo" },
@@ -222,7 +215,6 @@ describe("protobuf", function()
         assert.is_true(protobuf.load(AGENT_PROTO_DIR))
         protocol:init()
         for _, sample in ipairs({
-            { vectors.login_request, 1, "LoginReq", { ticket = "alice" } },
             { vectors.chat_request, 2, "AgentChatReq", { session_id = "session-1", text = "你好" } },
         }) do
             local frame = decode_hex(sample[1])
