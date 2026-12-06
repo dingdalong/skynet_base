@@ -95,14 +95,12 @@ describe("protobuf", function()
         assert_round_trip("skynet.agent.v1.AgentChatReq", {
             session_id = "session-1",
             text = "你好",
-            retry_run_id = "",
             model_id = "",
             project_id = "",
             cloud_project = "",
         }, {
             session_id = "session-1",
             text = "你好",
-            retry_run_id = "",
             model_id = "",
             project_id = "",
             cloud_project = "",
@@ -128,7 +126,6 @@ describe("protobuf", function()
         local frame = protocol:encode_msg(42, "AgentChatReq", {
             session_id = "session-1",
             text = "你好",
-            retry_run_id = "",
             model_id = "",
             project_id = "",
             cloud_project = "",
@@ -149,7 +146,6 @@ describe("protobuf", function()
         assert.same({
             session_id = "session-1",
             text = "你好",
-            retry_run_id = "",
             model_id = "",
             project_id = "",
             cloud_project = "",
