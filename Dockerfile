@@ -27,6 +27,7 @@ COPY server/server_template/3rd/skynet/service ./3rd/skynet/service
 COPY server/server_template/3rd/lua-protobuf/*.lua ./3rd/lua-protobuf/
 COPY server/server_template/3rd/luaposix/LICENSE /usr/share/doc/luaposix/copyright
 COPY common/enum ../../common/enum
+COPY common/proto/wire.json ../../common/proto/
 COPY server/server_template/etc/config.path server/server_template/etc/export_path.lua ./etc/
 COPY server/server_template/src/lualib ./src/lualib
 COPY server/server_template/src/clusteragent.lua server/server_template/src/clustersender.lua ./src/

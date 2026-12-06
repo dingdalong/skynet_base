@@ -1,4 +1,5 @@
 local Frame = require("network.frame")
+local Fragments = require("network.fragments")
 local class = require("class")
 local skynet = require("skynet")
 local websocket = require("http.websocket")
@@ -26,6 +27,7 @@ function AgentSocket:ctor(url)
     self.protocol = Protocol:new()
     self.protocol:init()
     self.events = {}
+    self.fragment = {}
     self.closed = false
     self.close_code = nil
     self.failure = nil
@@ -41,9 +43,12 @@ function AgentSocket:_read()
                 self.closed = true
                 return
             end
-            assert(#data <= Frame.max_bytes, "收到超过单帧上限的消息")
-            local message_id, name, payload = self.protocol:decode_msg(data)
-            self.events[#self.events + 1] = { name = name, message_id = message_id, payload = payload }
+            local packet, err_kind, err_msg = Fragments.receive(self.fragment, data)
+            assert(not err_kind, err_msg or "收到无效分片消息")
+            if packet then
+                local message_id, name, payload = self.protocol:decode_msg(packet)
+                self.events[#self.events + 1] = { name = name, message_id = message_id, payload = payload }
+            end
         end
     end, debug.traceback)
     if not ok and not self.closed then
@@ -85,8 +90,10 @@ end
 
 function AgentSocket:send_request(id, name, args)
     local packet = self.protocol:encode_msg(id, name, args or {})
-    assert(#packet <= Frame.max_bytes, "业务消息超过单帧上限")
-    self:send_frame(packet)
+    assert(#packet <= Frame.max_message_bytes, "业务消息超过整包上限")
+    Fragments.write(packet, function(frame)
+        self:send_frame(frame)
+    end)
 end
 
 function AgentSocket:wait_for(predicate, timeout_ticks)
