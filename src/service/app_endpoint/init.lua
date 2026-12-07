@@ -204,7 +204,9 @@ end
 function Endpoint:request(_, key, generation, identity, body)
     check_key(key)
     assert(generation == self.generation, "应用代次已失效")
-    assert(not self.draining and not self.closed, "应用正在排空")
+    if self.draining or self.closed then
+        return nil, error_code.server_busy
+    end
     local name, args = self.codec:decode_body(body, "Req")
     local code, result = rpc.call_no_timeout(self.workers:select(identity.username), "handle_request",
         identity, name, args)
