@@ -90,7 +90,7 @@ end
 
 function AgentSocket:send_request(id, name, args)
     local packet = self.protocol:encode_msg(id, name, args or {})
-    assert(#packet <= Frame.max_message_bytes, "业务消息超过整包上限")
+    assert(#packet <= Frame.limits().max_message_bytes, "业务消息超过整包上限")
     Fragments.write(packet, function(frame)
         self:send_frame(frame)
     end)

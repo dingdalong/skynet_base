@@ -118,10 +118,13 @@ describe("app_endpoint 直推通知与排空", function()
         assert.are.equal("gen-1", published[1].gen)
     end)
 
-    it("request 仅按用户身份路由至工作服务且不再透传连接 ID 或 draining", function()
+    it("request 仅按用户身份路由至工作服务，排空期间拒绝新请求", function()
         local reply = endpoint:request({}, "app-secret", "gen-1", { username = "alice", user_id = "u1" }, "EchoReq")
         assert.are.equal("EchoRes:alice:EchoReq", reply)
-        assert.is_nil(endpoint.commands.disconnect)
+        endpoint.draining = true
+        assert.has_error(function()
+            endpoint:request({}, "app-secret", "gen-1", { username = "alice", user_id = "u1" }, "EchoReq")
+        end, "应用正在排空")
     end)
 
     it("单批载荷超过 192 KiB 时自动拆批，避免单次集群消息过大", function()

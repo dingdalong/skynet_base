@@ -11,9 +11,10 @@ local Fragments = {
 ---@param send_fn fun(frame: string)
 ---@return integer chunks
 function Fragments.write(packet, send_fn)
-    assert(type(packet) == "string" and #packet > 0 and #packet <= Frame.max_message_bytes, "业务消息长度超出限制")
+    local limits = Frame.limits()
+    assert(type(packet) == "string" and #packet > 0 and #packet <= limits.max_message_bytes, "业务消息长度超出限制")
     local total = #packet
-    local chunk_size = Frame.fragment_chunk_bytes
+    local chunk_size = limits.fragment_chunk_bytes
     if total <= chunk_size then
         send_fn(packet)
         return 1
@@ -40,10 +41,11 @@ end
 ---@return ("size"|"protocol")? err_kind
 ---@return string? err_msg
 function Fragments.receive(state, frame)
+    local limits = Frame.limits()
     if type(frame) ~= "string" or #frame == 0 then
         return nil, "protocol", "空消息帧"
     end
-    if #frame > Frame.max_frame_bytes then
+    if #frame > limits.max_frame_bytes then
         return nil, "size", "单帧长度超过上限"
     end
     if frame:byte(1) ~= Frame.fragment then
@@ -57,19 +59,19 @@ function Fragments.receive(state, frame)
     end
     local _, total, offset = string.unpack(">BI4I4", frame)
     local chunk = frame:sub(Fragments.header_bytes + 1)
-    if total > Frame.max_message_bytes then
+    if total > limits.max_message_bytes then
         return nil, "size", "业务消息超过整包上限"
     end
-    if total <= Frame.fragment_chunk_bytes then
+    if total <= limits.fragment_chunk_bytes then
         return nil, "protocol", "小消息不允许分片"
     end
-    if #chunk > Frame.fragment_chunk_bytes then
+    if #chunk > limits.fragment_chunk_bytes then
         return nil, "size", "分片载荷超过上限"
     end
     if offset + #chunk > total then
         return nil, "protocol", "分片偏移越界"
     end
-    if offset + #chunk < total and #chunk ~= Frame.fragment_chunk_bytes then
+    if offset + #chunk < total and #chunk ~= limits.fragment_chunk_bytes then
         return nil, "protocol", "非末片大小无效"
     end
     if state.total == nil then
