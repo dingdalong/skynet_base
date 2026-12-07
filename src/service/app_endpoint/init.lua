@@ -201,6 +201,14 @@ function Endpoint:hello(_, key)
     return self.app, self.generation, #self.workers.addresses, self.version
 end
 
+---转发业务请求到用户所属工作服务；正常返回编码后的响应体，排空或关闭期间静默返回 `nil, error_code.server_busy` 供网关转为可重试的“应用服务已下线”。
+---@param _ base.CommandContext
+---@param key string
+---@param generation string
+---@param identity table
+---@param body string
+---@return string? response_body
+---@return error_code? err_code
 function Endpoint:request(_, key, generation, identity, body)
     check_key(key)
     assert(generation == self.generation, "应用代次已失效")
