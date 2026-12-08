@@ -4,9 +4,9 @@ NATIVE_DIR := ../../common/native/agent_runtime
 NATIVE_BUILD := $(abspath build/native)
 MODULE_FLAGS := -O2 -Wall -fPIC -shared -pthread -I"$(LUA_DIR)"
 
-.PHONY: build skynet cjson protobuf lfs native process filesystem test-native
+.PHONY: build skynet cjson protobuf lfs native process filesystem crypto archive test-native
 
-build: skynet cjson protobuf lfs process filesystem
+build: skynet cjson protobuf lfs process filesystem crypto archive
 
 bin luaclib:
 	@mkdir -p "$@"
@@ -35,6 +35,12 @@ native: | bin
 process filesystem: native | luaclib
 	@$(CC) $(MODULE_FLAGS) -Wextra -I"$(NATIVE_DIR)" "native/$@.c" \
 		"$(NATIVE_BUILD)/libagent_runtime.a" -o "luaclib/agent_$@.so"
+
+crypto: | luaclib
+	@$(CC) $(MODULE_FLAGS) -Wextra -Werror native/crypto.c -o luaclib/agent_crypto.so -lcrypto
+
+archive: | luaclib
+	@$(CC) $(MODULE_FLAGS) -Wextra -Werror native/archive.c -o luaclib/agent_archive.so -larchive
 
 test-native:
 	@$(MAKE) -C "$(NATIVE_DIR)" BUILD_DIR="$(NATIVE_BUILD)" CC="$(CC)" test

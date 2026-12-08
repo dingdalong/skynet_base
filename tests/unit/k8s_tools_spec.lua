@@ -1,5 +1,6 @@
 local crane = require("k8s.crane")
 local kubectl = require("k8s.kubectl")
+local names = require("k8s.names")
 local lfs = require("lfs")
 
 local function rm_rf(path)
@@ -24,7 +25,7 @@ local function write_executable(path, content)
     assert(os.execute("chmod 755 " .. path))
 end
 
-local function tar_header(name, size, typeflag)
+local function tar_header(name, size, typeflag, linkname)
     local h = string.rep("\0", 512)
     local function put(off, s)
         h = h:sub(1, off - 1) .. s .. h:sub(off + #s)
@@ -37,6 +38,9 @@ local function tar_header(name, size, typeflag)
     put(137, "00000000000\0")
     put(149, "        ")
     put(157, typeflag or "0")
+    if linkname then
+        put(158, linkname:sub(1, 100))
+    end
     put(258, "ustar\0")
     put(264, "00")
     local sum = 0
@@ -45,9 +49,9 @@ local function tar_header(name, size, typeflag)
     return h
 end
 
-local function tar_entry(name, body, typeflag)
+local function tar_entry(name, body, typeflag, linkname)
     local pad = (512 - (#body % 512)) % 512
-    return tar_header(name, #body, typeflag) .. body .. string.rep("\0", pad)
+    return tar_header(name, #body, typeflag, linkname) .. body .. string.rep("\0", pad)
 end
 
 local function tar_pax_entry(full_path, body)
@@ -77,11 +81,21 @@ describe("k8s.kubectl 与 k8s.crane", function()
         rm_rf(root)
     end)
 
-    it("纯 Lua SHA-256 与标准测试向量一致，app_hash 稳定输出 12 位小写十六进制", function()
-        assert.are.equal("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", kubectl.sha256_hex(""))
-        assert.are.equal("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", kubectl.sha256_hex("abc"))
-        assert.are.equal("ba7816bf8f01", kubectl.app_hash("abc"))
-        assert.are.equal(12, #kubectl.app_hash("agent"))
+    it("k8s.names 统一生成稳定 12 位应用哈希、资源名与标签", function()
+        local hash = names.app_hash("abc")
+        assert.are.equal("ba7816bf8f01", hash)
+        assert.are.equal("app-" .. hash, names.app_name("abc"))
+        assert.are.equal("app-" .. hash .. "-runtime", names.secret_name("abc"))
+        assert.are.equal("vol-" .. hash, names.pvc_name("abc"))
+        assert.are.equal("sb-" .. hash, names.sandbox_policy_name("abc"))
+        assert.are.equal("sb-" .. hash .. "-11223344-fedcba", names.sandbox_pod_name("abc", "112233445566", "fedcba"))
+        assert.are.equal("app-" .. hash .. ".demo-apps.svc", names.app_host("abc", "demo-apps"))
+        local labels = names.base_labels("skynet-demo", "abc", "sandbox", { extra = "v" })
+        assert.are.equal("skynet-demo", labels["skynet.io/project"])
+        assert.are.equal("abc", labels["skynet.io/app"])
+        assert.are.equal(hash, labels["skynet.io/app-hash"])
+        assert.are.equal("sandbox", labels["skynet.io/role"])
+        assert.are.equal("v", labels.extra)
     end)
 
     it("kubectl.apply 通过 0600 临时文件调用 server-side apply 并在返回后自动删除临时文件", function()
@@ -142,6 +156,7 @@ describe("k8s.kubectl 与 k8s.crane", function()
         local tar_path = root .. "/image.tar"
         local long_client_path = "opt/skynet/client/assets/" .. string.rep("x", 90) .. "/bundle.js"
         local tar_data = table.concat({
+            tar_entry("bin", "", "2", "usr/bin"),
             tar_entry("usr/bin/huge-ignored", string.rep("Z", 128 * 1024), "0"),
             tar_entry("./opt/skynet/deploy.json", '{"memory_mib":512}', "0"),
             tar_entry("opt/skynet/client/manifest.json", '{"id":"demo"}', "0"),
@@ -170,11 +185,17 @@ describe("k8s.kubectl 与 k8s.crane", function()
         local bad_tar = root .. "/bad.tar"
         do
             local f <close> = assert(io.open(bad_tar, "wb"))
-            assert(f:write(tar_entry("opt/skynet/client/link.js", "", "2") .. string.rep("\0", 1024)))
+            assert(f:write(tar_entry("opt/skynet/client/link.js", "", "2", "/etc/passwd") .. string.rep("\0", 1024)))
         end
         write_executable(fake_crane, "#!/bin/sh\ncat " .. bad_tar .. "\n")
         assert.error_matches(function()
             crane.export_paths(pinned, root .. "/out-bad", { bin = fake_crane })
         end, "仅允许普通文件")
+
+        -- crane 失败且 stdout 为空时应准确透出退出码与 stderr。
+        write_executable(fake_crane, "#!/bin/sh\nprintf 'registry denied' >&2\nexit 1\n")
+        assert.error_matches(function()
+            crane.export_paths(pinned, root .. "/out-fail", { bin = fake_crane })
+        end, "registry denied")
     end)
 end)

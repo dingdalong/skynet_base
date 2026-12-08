@@ -1,5 +1,5 @@
 FROM debian:13 AS build-tools
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev libreadline-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev libreadline-dev libarchive-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/skynet/server/server_template
 
@@ -14,7 +14,7 @@ RUN --network=none sh deploy/build-luaposix.sh \
     && cp -R /opt/posix/posix ./luaclib/posix
 
 FROM debian:13 AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates libarchive13t64 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/skynet/server/server_template
 COPY --from=build /opt/skynet/server/server_template/3rd/skynet/skynet ./3rd/skynet/skynet

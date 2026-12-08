@@ -1,10 +1,6 @@
-local agent_process = require("agent_process")
-local errno = require("posix.errno")
-local fcntl = require("posix.fcntl")
-local kubectl = require("k8s.kubectl")
+local agent_archive = require("agent_archive")
 local lfs = require("lfs")
-local poll = require("posix.poll")
-local time = require("posix.time")
+local process_runner = require("helper.process_runner")
 local unistd = require("posix.unistd")
 
 local M = {}
@@ -13,16 +9,6 @@ M.CRANE_BIN = "/usr/local/bin/crane"
 M.DEFAULT_TIMEOUT_MS = 45000
 M.DEFAULT_MAX_FILES = 2048
 M.DEFAULT_MAX_BYTES = 32 * 1024 * 1024
-
-local function monotonic_ms()
-    local ts = time.clock_gettime(time.CLOCK_MONOTONIC)
-    return ts.tv_sec * 1000 + math.floor(ts.tv_nsec / 1000000)
-end
-
-local function set_nonblocking(fd)
-    local flags = assert(fcntl.fcntl(fd, fcntl.F_GETFL))
-    assert(fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK))
-end
 
 local function ensure_dir(path)
     local current = path:sub(1, 1) == "/" and "/" or ""
@@ -75,7 +61,7 @@ function M.digest(image, opts)
     local repo = M.normalize_repo(image)
     local args = base_args("digest", opts)
     args[#args + 1] = image
-    local ok, stdout, stderr = kubectl.exec_binary(opts.bin or M.CRANE_BIN, args, {
+    local ok, stdout, stderr = process_runner.exec_binary(opts.bin or M.CRANE_BIN, args, {
         launcher = opts.launcher,
         env = opts.env,
         timeout_ms = opts.timeout_ms or M.DEFAULT_TIMEOUT_MS,
@@ -92,8 +78,7 @@ local function normalize_tar_path(raw)
     while path:find("//", 1, true) do
         path = path:gsub("//", "/")
     end
-    path = path:gsub("/+$", "")
-    return path
+    return (path:gsub("/+$", ""))
 end
 
 local function match_allowed_target(raw_path)
@@ -116,48 +101,20 @@ local function match_allowed_target(raw_path)
     return "client/" .. rel, true
 end
 
-local function parse_octal(field)
-    local cleaned = field:match("^%s*([0-7]+)")
-    if not cleaned then return 0 end
-    return tonumber(cleaned, 8) or 0
-end
-
-local function parse_tar_size(header)
-    local first = header:byte(125)
-    -- GNU base-256 编码（>8 GiB 大文件）
-    if first and (first & 0x80) ~= 0 then
-        local size = 0
-        for i = 126, 136 do
-            size = size * 256 + header:byte(i)
-        end
-        return size
+local function write_entry_to_file(reader, dest, size)
+    local parent = dest:match("^(.*)/[^/]+$")
+    if parent then ensure_dir(parent) end
+    local file <close> = assert(io.open(dest, "wb"))
+    local left = size
+    while left > 0 do
+        local chunk = reader:read(math.min(65536, left))
+        assert(file:write(chunk))
+        left = left - #chunk
     end
-    return parse_octal(header:sub(125, 136))
+    assert(file:flush())
 end
 
-local function parse_pax(body)
-    local attrs = {}
-    local pos = 1
-    while pos <= #body do
-        local space = body:find(" ", pos, true)
-        if not space then break end
-        local len = tonumber(body:sub(pos, space - 1))
-        if not len or len <= 0 or pos + len - 1 > #body then break end
-        local rec = body:sub(space + 1, pos + len - 2) -- 去掉末尾 \n
-        local eq = rec:find("=", 1, true)
-        if eq then
-            attrs[rec:sub(1, eq - 1)] = rec:sub(eq + 1)
-        end
-        pos = pos + len
-    end
-    return attrs
-end
-
-local function is_zero_block(block)
-    return block == string.rep("\0", 512)
-end
-
----流式调用 crane export 并按路径白名单仅落盘 /opt/skynet/deploy.json 与 /opt/skynet/client/...
+---流式调用 crane export 并经 libarchive 按白名单仅落盘 /opt/skynet/deploy.json 与 /opt/skynet/client/...
 ---@param pinned_image string
 ---@param out_dir string
 ---@param opts table?
@@ -168,228 +125,76 @@ function M.export_paths(pinned_image, out_dir, opts)
     assert(type(out_dir) == "string" and out_dir ~= "", "缺少导出目标目录")
     ensure_dir(out_dir)
 
-    local launcher = kubectl.resolve_launcher(opts.launcher)
     local args = base_args("export", opts)
     args[#args + 1] = pinned_image
     args[#args + 1] = "-"
-    local argv = { opts.bin or M.CRANE_BIN }
-    for i = 1, #args do argv[#argv + 1] = args[i] end
 
     local timeout_ms = opts.timeout_ms or M.DEFAULT_TIMEOUT_MS
     local max_files = opts.max_files or M.DEFAULT_MAX_FILES
     local max_bytes = opts.max_bytes or M.DEFAULT_MAX_BYTES
-    local deadline = monotonic_ms() + timeout_ms
+    local deadline = process_runner.monotonic_ms() + timeout_ms
 
-    local child = agent_process.spawn(launcher, opts.cwd or ".", argv, kubectl.build_env(opts.env), false)
-    local out_fd, err_fd = child:fds()
-    local open_out = out_fd and out_fd >= 0 and out_fd or nil
-    local open_err = err_fd and err_fd >= 0 and err_fd or nil
-    if open_out then set_nonblocking(open_out) end
-    if open_err then set_nonblocking(open_err) end
+    local child = process_runner.spawn(opts.bin or M.CRANE_BIN, args, opts)
+    local open_out, open_err = child:fds()
+    if open_out and open_out < 0 then open_out = nil end
+    if open_err and open_err < 0 then open_err = nil end
 
-    local err_chunks = {}
     local guard <close> = setmetatable({}, {
         __close = function()
             if open_out then
-                pcall(unistd.close, open_out); open_out = nil
+                pcall(unistd.close, open_out)
+                open_out = nil
             end
             if open_err then
-                pcall(unistd.close, open_err); open_err = nil
+                pcall(unistd.close, open_err)
+                open_err = nil
             end
-            pcall(child.terminate, child)
-            pcall(child.close, child)
+            if child then
+                pcall(child.terminate, child)
+                pcall(child.close, child)
+                child = nil
+            end
         end,
     })
 
-    local buffer = ""
-    local eof = false
-
-    local function pump_stderr()
-        if not open_err then return end
-        while true do
-            local chunk, _, code = unistd.read(open_err, 8192)
-            if chunk == "" or (chunk == nil and code ~= errno.EINTR and code ~= errno.EAGAIN) then
-                unistd.close(open_err)
-                open_err = nil
-                return
-            elseif chunk then
-                if #err_chunks < 64 then err_chunks[#err_chunks + 1] = chunk end
-            else
-                return
-            end
-        end
-    end
-
-    local function read_more()
-        if eof or not open_out then return false end
-        while true do
-            local remaining = deadline - monotonic_ms()
-            if remaining <= 0 then
-                error("导出镜像超时 (" .. tostring(timeout_ms) .. "ms)")
-            end
-            local fds = { [open_out] = { events = { IN = true } } }
-            if open_err then fds[open_err] = { events = { IN = true } } end
-            local ready, _, poll_code = poll.poll(fds, math.min(remaining, 50))
-            if ready and ready > 0 then
-                if open_err and fds[open_err] and fds[open_err].revents then
-                    local rev = fds[open_err].revents
-                    if rev.IN or rev.HUP or rev.ERR then pump_stderr() end
-                end
-                local rev = fds[open_out].revents
-                if rev.IN or rev.HUP or rev.ERR then
-                    local chunk, read_err, read_code = unistd.read(open_out, 65536)
-                    if chunk == "" then
-                        unistd.close(open_out)
-                        open_out = nil
-                        eof = true
-                        return false
-                    elseif chunk then
-                        buffer = buffer .. chunk
-                        return true
-                    elseif read_code ~= errno.EINTR and read_code ~= errno.EAGAIN then
-                        error("读取 crane 导出流失败: " .. tostring(read_err))
-                    end
-                end
-            elseif not ready and poll_code ~= errno.EINTR then
-                error("等待 crane 导出流失败")
-            end
-        end
-    end
-
-    local function read_exact(n)
-        while #buffer < n do
-            if not read_more() then
-                if #buffer == 0 then return nil end
-                error("镜像 tar 流提前结束")
-            end
-        end
-        local out = buffer:sub(1, n)
-        buffer = buffer:sub(n + 1)
-        return out
-    end
-
-    local function skip_exact(n)
-        local left = n
-        while left > 0 do
-            if #buffer > 0 then
-                local drop = math.min(#buffer, left)
-                buffer = buffer:sub(drop + 1)
-                left = left - drop
-            else
-                if not read_more() then
-                    error("镜像 tar 流提前结束")
-                end
-            end
-        end
-    end
-
-    local function write_stream_to_file(path, size)
-        local parent = path:match("^(.*)/[^/]+$")
-        if parent then ensure_dir(parent) end
-        local file <close> = assert(io.open(path, "wb"))
-        local left = size
-        while left > 0 do
-            if #buffer == 0 then
-                if not read_more() then error("镜像 tar 流提前结束") end
-            end
-            local take = math.min(#buffer, left)
-            assert(file:write(buffer:sub(1, take)))
-            buffer = buffer:sub(take + 1)
-            left = left - take
-        end
-        assert(file:flush())
-    end
-
-    local pax_next, gnu_longname = nil, nil
+    assert(open_out, "crane 导出缺少 stdout 管道")
     local seen = {}
     local stats = { deploy_json = nil, client_dir = nil, files = 0, bytes = 0 }
-
-    while true do
-        local header = read_exact(512)
-        if not header then break end
-        if is_zero_block(header) then
-            -- 消费剩余流确保 crane 正常退出
-            while read_more() do buffer = "" end
-            break
-        end
-        local raw_name = header:sub(1, 100):match("^[^%z]*") or ""
-        local prefix = header:sub(346, 500):match("^[^%z]*") or ""
-        local name = prefix ~= "" and (prefix .. "/" .. raw_name) or raw_name
-        local typeflag = header:sub(157, 157)
-        local size = parse_tar_size(header)
-        local pad = (512 - (size % 512)) % 512
-
-        if typeflag == "x" then
-            assert(size <= 1024 * 1024, "PAX 扩展头过大")
-            local body = size > 0 and assert(read_exact(size)) or ""
-            if pad > 0 then skip_exact(pad) end
-            pax_next = parse_pax(body)
-        elseif typeflag == "g" then
-            if size + pad > 0 then skip_exact(size + pad) end
-        elseif typeflag == "L" then
-            assert(size <= 65536, "GNU 长文件名过大")
-            local body = size > 0 and assert(read_exact(size)) or ""
-            if pad > 0 then skip_exact(pad) end
-            gnu_longname = body:gsub("%z+$", "")
-        else
-            if gnu_longname then
-                name = gnu_longname
-                gnu_longname = nil
-            end
-            if pax_next then
-                if pax_next.path then name = pax_next.path end
-                if pax_next.size then size = assert(tonumber(pax_next.size), "PAX 文件大小无效") end
-                pax_next = nil
-                pad = (512 - (size % 512)) % 512
-            end
-
-            local target_rel, matched = match_allowed_target(name)
-            if matched then
-                if typeflag == "5" then
-                    if size + pad > 0 then skip_exact(size + pad) end
-                elseif typeflag == "0" or typeflag == "\0" then
-                    assert(not seen[target_rel], "镜像内存在重复路径: " .. target_rel)
-                    seen[target_rel] = true
-                    stats.files = stats.files + 1
-                    stats.bytes = stats.bytes + size
-                    assert(stats.files <= max_files, "提取文件数量超出上限")
-                    assert(stats.bytes <= max_bytes, "提取文件总大小超出上限")
-                    local dest = out_dir .. "/" .. target_rel
-                    write_stream_to_file(dest, size)
-                    if pad > 0 then skip_exact(pad) end
-                    if target_rel == "deploy.json" then
-                        stats.deploy_json = dest
-                    elseif target_rel:sub(1, 7) == "client/" then
-                        stats.client_dir = out_dir .. "/client"
-                    end
-                else
-                    error("镜像目标路径仅允许普通文件: " .. name)
+    local reader_err = ""
+    do
+        local reader <close> = agent_archive.open_fd(open_out, open_err or -1, timeout_ms)
+        while true do
+            local path, kind, size = reader:next()
+            if not path then break end
+            local target_rel, matched = match_allowed_target(path)
+            if not matched or kind == "dir" then
+                reader:skip()
+            elseif kind == "file" then
+                assert(not seen[target_rel], "镜像内存在重复路径: " .. target_rel)
+                seen[target_rel] = true
+                stats.files = stats.files + 1
+                stats.bytes = stats.bytes + size
+                assert(stats.files <= max_files, "提取文件数量超出上限")
+                assert(stats.bytes <= max_bytes, "提取文件总大小超出上限")
+                local dest = out_dir .. "/" .. target_rel
+                write_entry_to_file(reader, dest, size)
+                if target_rel == "deploy.json" then
+                    stats.deploy_json = dest
+                elseif target_rel:sub(1, 7) == "client/" then
+                    stats.client_dir = out_dir .. "/client"
                 end
             else
-                if size + pad > 0 then skip_exact(size + pad) end
+                error("镜像目标路径仅允许普通文件: " .. path)
             end
         end
+        reader_err = reader:stderr()
     end
 
-    while open_err do
-        pump_stderr()
-        if open_err then
-            local remaining = deadline - monotonic_ms()
-            if remaining <= 0 then break end
-            poll.poll({ [open_err] = { events = { IN = true } } }, math.min(remaining, 25))
-        end
-    end
-    local status = child:poll()
-    while status == nil and monotonic_ms() < deadline do
-        time.nanosleep({ tv_sec = 0, tv_nsec = 10 * 1000000 })
-        status = child:poll()
-    end
-    if status == nil then
-        child:terminate()
-        error("等待 crane export 退出超时")
-    end
-    child:close()
-    assert(status == 0, "crane export 失败 code=" .. tostring(status) .. ": " .. table.concat(err_chunks))
+    local proc, out_fd, err_fd = child, open_out, open_err
+    child, open_out, open_err = nil, nil, nil
+    local status, stderr, timed_out = process_runner.finish_stream(proc, out_fd, err_fd, deadline, reader_err)
+    assert(not timed_out, "等待 crane export 退出超时")
+    assert(status == 0, "crane export 失败 code=" .. tostring(status) .. ": " .. stderr)
     return stats
 end
 
