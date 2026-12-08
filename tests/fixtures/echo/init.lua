@@ -1,4 +1,5 @@
 local skynet = require("skynet")
+local config = require("etc.cfg")
 local Echo = require("class")()
 local rpc = require("rpc")
 Echo.commands = { handle_request = true, drain = true }
@@ -9,7 +10,7 @@ function Echo:ctor()
 end
 
 function Echo:init()
-    self.drain_ticks = math.tointeger(os.getenv("ECHO_DRAIN_TICKS") or "0") or 0
+    self.drain_ticks = math.tointeger(config.echo and config.echo.drain_ticks or 0) or 0
 end
 
 function Echo:handle_request(context, identity, name, args)

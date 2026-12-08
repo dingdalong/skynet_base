@@ -193,12 +193,27 @@ function Loader.mongo_database(service_name)
     }
 end
 
+---@param path string
+---@param field string
+---@return string
+local function read_secret_file(path, field)
+    local file, err = io.open(path, "rb")
+    assert(file, string.format("无法读取服务器配置 %s 指向的文件 %s: %s", field, path, tostring(err)))
+    local content = file:read("a")
+    file:close()
+    assert(type(content) == "string", string.format("无法读取服务器配置 %s 指向的文件 %s", field, path))
+    local trimmed = content:gsub("\n+$", "")
+    assert(trimmed ~= "", string.format("服务器配置 %s 指向的密码文件为空", field))
+    return trimmed
+end
+
 ---读取平台数据库环境变量覆盖。
 ---@return table?
 function Loader.mongo_database_env()
     local host = Loader.env("MONGO_HOST")
     local port = Loader.env_number("MONGO_PORT")
-    local password = Loader.env("MONGO_ROOT_PASSWORD")
+    local password_file = Loader.env("MONGO_ROOT_PASSWORD_FILE")
+    local password = password_file and read_secret_file(password_file, "MONGO_ROOT_PASSWORD_FILE") or nil
     if not host and port == nil and not password then
         return nil
     end

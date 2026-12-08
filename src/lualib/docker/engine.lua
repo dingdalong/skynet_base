@@ -302,4 +302,30 @@ function M.remove(id, force, missing, volumes)
         .. "&v=" .. (volumes and "1" or "0"), nil, missing)
 end
 
+function M.ensure_volume(name, labels)
+    local existing = M.request("GET", "/volumes/" .. escape(name), nil, true)
+    if existing then
+        assert(M.matches(existing.Labels, labels), "数据卷名已被其他应用占用: " .. name)
+        return existing
+    end
+    return M.request("POST", "/volumes/create", {
+        Name = name,
+        Labels = labels,
+    })
+end
+
+function M.list_volumes(labels)
+    local filters = {}
+    for k, v in pairs(labels) do filters[#filters + 1] = k .. "=" .. v end
+    local res = M.request("GET", "/volumes?filters=" .. escape(json.encode({ label = filters })))
+    if type(res) == "table" and type(res.Volumes) == "table" then
+        return res.Volumes
+    end
+    return {}
+end
+
+function M.remove_volume(name, force, missing)
+    M.request("DELETE", "/volumes/" .. escape(name) .. "?force=" .. (force and "1" or "0"), nil, missing)
+end
+
 return M

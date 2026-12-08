@@ -222,4 +222,54 @@ describe("config.loader", function()
             common.cluster.exposed[".gateway"].commands.update = "yes"
         end, "cluster.exposed.%.gateway.commands.update")
     end)
+
+    it("mongo_database_env 仅读取 MONGO_ROOT_PASSWORD_FILE 并去掉末尾换行", function()
+        local path = os.tmpname()
+        local empty_path = os.tmpname()
+        local saved_getenv = os.getenv
+        finally(function()
+            os.getenv = saved_getenv
+            os.remove(path)
+            os.remove(empty_path)
+        end)
+
+        local handle <close> = assert(io.open(path, "wb"))
+        assert(handle:write("secret-from-file\n\n"))
+        assert(handle:flush())
+
+        os.getenv = function(name)
+            if name == "MONGO_HOST" then return "127.0.0.1" end
+            if name == "MONGO_PORT" then return "27017" end
+            if name == "MONGO_ROOT_PASSWORD" then return "legacy-ignored" end
+            if name == "MONGO_ROOT_PASSWORD_FILE" then return path end
+            return nil
+        end
+        assert.same({
+            host = "127.0.0.1",
+            port = 27017,
+            password = "secret-from-file",
+        }, loader.mongo_database_env())
+
+        os.getenv = function(name)
+            if name == "MONGO_ROOT_PASSWORD" then return "legacy-only" end
+            return nil
+        end
+        assert.is_nil(loader.mongo_database_env())
+
+        os.getenv = function(name)
+            if name == "MONGO_ROOT_PASSWORD_FILE" then return empty_path end
+            return nil
+        end
+        assert.error_matches(function()
+            loader.mongo_database_env()
+        end, "密码文件为空")
+
+        os.getenv = function(name)
+            if name == "MONGO_ROOT_PASSWORD_FILE" then return path .. ".missing" end
+            return nil
+        end
+        assert.error_matches(function()
+            loader.mongo_database_env()
+        end, "无法读取服务器配置 MONGO_ROOT_PASSWORD_FILE")
+    end)
 end)
