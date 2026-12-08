@@ -24,7 +24,7 @@ template-dev-image:
 	@$(MAKE) -C "$(TEMPLATE_DIR)" dev-image
 
 dev-image: $(DEV_IMAGE_DEPS)
-	@cd "$(REPOSITORY)" && docker buildx build --load -f "server/$(PROJECT_NAME)/Dockerfile" --target dev -t "$(DEV_IMAGE)" .
+	@cd "$(REPOSITORY)" && sh deploy/docker-build.sh --load -f "server/$(PROJECT_NAME)/Dockerfile" --target dev -t "$(DEV_IMAGE)" .
 
 test: $(TEST_DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh -eu -c ' \

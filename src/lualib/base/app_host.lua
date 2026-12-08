@@ -15,8 +15,10 @@ function AppHost.start(after_workers)
         if after_workers then
             after_workers(node, workers)
         end
-        local _, port = require("network.nodes").open(0)
-        require("log").info("app", "listen", "app=%s endpoint=127.0.0.1:%d", app.id, port)
+        local listen_port = (config.cluster and config.cluster.port) or 0
+        local bind_host = (config.cluster and config.cluster.bind_host) or "127.0.0.1"
+        local _, port = require("network.nodes").open(listen_port)
+        require("log").info("app", "listen", "app=%s endpoint=%s:%d", app.id, bind_host, port)
         node:launch("app_endpoint", 1, { app = app.id, workers = workers, port = port }, ".app_endpoint")
     end)
 end

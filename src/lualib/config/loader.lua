@@ -19,6 +19,7 @@ local Loader = {}
 ---@field commands table<string, boolean>
 
 ---@class server.ClusterConfig
+---@field bind_host string?
 ---@field port integer?
 ---@field peers table<string, string>?
 ---@field key_file string?
@@ -265,10 +266,27 @@ function Loader.application_env()
     }
 end
 
+---读取集群对端地址环境变量，优先完整 host:port，回退本地端口。
+---@param addr_env string
+---@param port_env string?
+---@return string?
+function Loader.cluster_peer(addr_env, port_env)
+    local addr = Loader.env(addr_env)
+    if addr then
+        return addr
+    end
+    local port = port_env and Loader.env(port_env) or nil
+    if port then
+        return "127.0.0.1:" .. port
+    end
+    return nil
+end
+
 ---构造应用节点共享集群默认配置。
 ---@return server.ClusterConfig
 function Loader.app_cluster()
     return {
+        bind_host = "127.0.0.1",
         port = 0,
         peers = {
             center = "127.0.0.1:18081",
@@ -289,14 +307,18 @@ end
 ---读取应用节点共享集群环境变量覆盖。
 ---@return table?
 function Loader.app_cluster_env()
-    local center_port = Loader.env("APP_CENTER_PORT")
-    if not center_port then
+    local bind_host = Loader.env("CLUSTER_BIND_HOST")
+    local port = Loader.env_number("APP_CLUSTER_PORT")
+    local center = Loader.cluster_peer("APP_CENTER_ADDR", "APP_CENTER_PORT")
+    if not bind_host and port == nil and not center then
         return nil
     end
     return {
-        peers = {
-            center = "127.0.0.1:" .. center_port,
-        },
+        bind_host = bind_host,
+        port = port,
+        peers = center and {
+            center = center,
+        } or nil,
     }
 end
 
@@ -316,6 +338,10 @@ end
 
 ---@param cluster table
 local function validate_cluster(cluster)
+    if cluster.bind_host ~= nil then
+        local bind_host = Loader.string_field(cluster.bind_host, "cluster.bind_host")
+        assert(not bind_host:find("%s"), "服务器配置 cluster.bind_host 不能包含空白字符")
+    end
     if cluster.port ~= nil then
         Loader.integer_field(cluster.port, "cluster.port", 0, 65535)
     end

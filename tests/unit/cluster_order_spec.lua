@@ -13,15 +13,51 @@ describe("cluster 大小包同优先级保序包装器", function()
         return dir
     end
 
-    it("clustersender 在加载上游前将 socket.lwrite 统一指向 socket.write", function()
+    it("clustersender 统一大小包写优先级，并为关闭强制断开与建连超时兜底", function()
         local root = temp_skynet_root("clustersender.lua", [[
             local socket = require("skynet.socket")
             _G.__cluster_sender_test = { same = socket.lwrite == socket.write, args = { ... } }
         ]])
         local write_fn = function() end
         local lwrite_fn = function() end
-        local fake_socket = { write = write_fn, lwrite = lwrite_fn }
+        local events = {}
+        local timers = {}
+        local fake_driver = {
+            connect = function(addr, port)
+                events[#events + 1] = "driver.connect:" .. addr .. ":" .. tostring(port)
+                return 42
+            end,
+            shutdown = function(id)
+                events[#events + 1] = "driver.shutdown:" .. tostring(id)
+            end,
+        }
+        local open_mode = "ok"
+        local fake_socket = {
+            write = write_fn,
+            lwrite = lwrite_fn,
+            shutdown = function(id)
+                events[#events + 1] = "socket.shutdown:" .. tostring(id)
+            end,
+            close = function(id)
+                events[#events + 1] = "socket.close:" .. tostring(id)
+                return true
+            end,
+            open = function(addr, port)
+                local id = fake_driver.connect(addr, port)
+                if open_mode == "timeout" then
+                    timers[#timers]()
+                    return nil, true
+                end
+                return id, nil
+            end,
+        }
         local scope = Scope.new({
+            skynet = {
+                timeout = function(_, fn)
+                    timers[#timers + 1] = fn
+                end,
+            },
+            ["skynet.socketdriver"] = fake_driver,
             ["skynet.socket"] = fake_socket,
             ["etc.cfg"] = { runtime = { skynet_root = root .. "/" } },
         })
@@ -37,6 +73,30 @@ describe("cluster 大小包同优先级保序包装器", function()
         assert.are.equal(write_fn, fake_socket.lwrite)
         assert.is_true(_G.__cluster_sender_test.same)
         assert.same({ "peer", "self", "127.0.0.1", "18082" }, _G.__cluster_sender_test.args)
+
+        -- close 先 shutdown 再 close
+        assert.is_true(fake_socket.close(9))
+        assert.same({ "socket.shutdown:9", "socket.close:9" }, events)
+
+        -- 正常建连成功后，超时回调不再误杀 fd
+        events = {}
+        timers = {}
+        open_mode = "ok"
+        local id, err = fake_socket.open("127.0.0.1", 18081)
+        assert.are.equal(42, id)
+        assert.is_nil(err)
+        assert.are.equal(1, #timers)
+        timers[1]()
+        assert.same({ "driver.connect:127.0.0.1:18081" }, events)
+
+        -- 建连超时时调用 driver.shutdown 并返回 connect timeout
+        events = {}
+        timers = {}
+        open_mode = "timeout"
+        local id2, err2 = fake_socket.open("127.0.0.1", 18081)
+        assert.is_nil(id2)
+        assert.are.equal("connect timeout", err2)
+        assert.same({ "driver.connect:127.0.0.1:18081", "driver.shutdown:42" }, events)
     end)
 
     it("clusteragent 统一 socket.lwrite 并保留跨节点白名单拦截", function()

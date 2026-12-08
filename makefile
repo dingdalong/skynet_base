@@ -8,7 +8,7 @@ APP_IMAGE := skynet-server-template-app:local
 DEV_IMAGE := skynet-server-template-dev:local
 FORMAT_IMAGE := skynet-agent-server-formatter:local
 DEV_RUN := docker run --rm --init
-DOCKER_BUILD := docker buildx build --load -f server/server_template/Dockerfile
+DOCKER_BUILD := sh deploy/docker-build.sh --load -f server/server_template/Dockerfile
 
 .NOTPARALLEL:
 .PHONY: help check-submodules build-image runtime-image app-image images dev-image formatter-image \

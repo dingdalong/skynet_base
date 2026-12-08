@@ -5,6 +5,7 @@ local config = require("etc.cfg")
 local crypt = require("skynet.crypt")
 local Pool = require("helper.service_pool")
 local Protocol = require("network.protocol")
+local nodes = require("network.nodes")
 local rpc = require("rpc")
 local log = require("log")
 local error_code = require("error_code")
@@ -157,7 +158,11 @@ function Endpoint:_heartbeat_once()
     local code, accepted, gateway_endpoint = rpc.call(
         self.center, "register", self.app, config.application.key, self.port, self.generation
     )
-    if code == error_code.succ and accepted
+    if code ~= error_code.succ then
+        if nodes.reconnect then nodes.reconnect("center") end
+        return
+    end
+    if accepted
         and type(gateway_endpoint) == "string" and gateway_endpoint ~= ""
     then
         self:_set_gateway(gateway_endpoint)

@@ -200,11 +200,12 @@ describe("config.loader", function()
         end, "database.name")
     end)
 
-    it("提供共享 app_cluster() 并校验 cluster 的端口、peers、key_file 与 exposed 白名单", function()
+    it("提供共享 app_cluster() 并校验 cluster 的 bind_host、端口、peers、key_file 与 exposed 白名单", function()
         local app_common = common_config()
         app_common.cluster = loader.app_cluster()
         app_common.cluster.peers.v6 = "[::1]:18081"
         local built = loader.build(app_common, {})
+        assert.are.equal("127.0.0.1", built.cluster.bind_host)
         assert.are.equal(0, built.cluster.port)
         assert.is_true(built.cluster.exposed[".app_endpoint"].commands.hello)
         assert.is_true(built.cluster.exposed[".app_endpoint"].commands.finish)
@@ -212,6 +213,24 @@ describe("config.loader", function()
         assert.is_nil(built.cluster.exposed[".app_endpoint"].commands.events)
         assert.is_nil(built.cluster.exposed[".app_endpoint"].require_app_key)
 
+        local saved_getenv = os.getenv
+        finally(function() os.getenv = saved_getenv end)
+        os.getenv = function(name)
+            if name == "CLUSTER_BIND_HOST" then return "0.0.0.0" end
+            if name == "APP_CLUSTER_PORT" then return "18090" end
+            if name == "APP_CENTER_ADDR" then return "app-center.demo-core.svc:18081" end
+            if name == "APP_CENTER_PORT" then return "19999" end
+            return nil
+        end
+        local env_cfg = loader.app_cluster_env()
+        assert.same({
+            bind_host = "0.0.0.0",
+            port = 18090,
+            peers = { center = "app-center.demo-core.svc:18081" },
+        }, env_cfg)
+
+        assert_build_error(function(common) common.cluster.bind_host = "" end, "cluster.bind_host")
+        assert_build_error(function(common) common.cluster.bind_host = "0.0.0.0 bad" end, "cluster.bind_host")
         assert_build_error(function(common) common.cluster.port = 70000 end, "cluster.port")
         assert_build_error(function(common) common.cluster.peers.center = "" end, "cluster.peers.center")
         assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:abc" end, "cluster.peers.center")
