@@ -44,6 +44,17 @@ static int fds(lua_State *L) {
         lua_pushnil(L);
     return 2;
 }
+static int stdin_fd(lua_State *L) {
+    Process *p = check(L);
+    if (!p->handle)
+        return luaL_error(L, "process closed");
+    int input = ar_take_stdin_fd(p->handle);
+    if (input >= 0)
+        lua_pushinteger(L, input);
+    else
+        lua_pushnil(L);
+    return 1;
+}
 static int spawn_process(lua_State *L) {
     const char *launcher = luaL_checkstring(L, 1), *cwd = luaL_checkstring(L, 2);
     luaL_checktype(L, 3, LUA_TTABLE);
@@ -62,7 +73,9 @@ static int spawn_process(lua_State *L) {
         env[i] = luaL_checkstring(L, -1);
     }
     argv[argc] = env[envc] = NULL;
-    ar_process *handle = ar_spawn(launcher, cwd, argv, env);
+    int with_stdin = lua_toboolean(L, 5);
+    ar_process *handle =
+        with_stdin ? ar_spawn_with_stdin(launcher, cwd, argv, env) : ar_spawn(launcher, cwd, argv, env);
     if (!handle)
         return luaL_error(L, "process spawn: %s", strerror(errno));
     Process *p = lua_newuserdatauv(L, sizeof(*p), 0);
@@ -73,7 +86,8 @@ static int spawn_process(lua_State *L) {
 int luaopen_agent_process(lua_State *L) {
     luaL_newmetatable(L, "agent.process");
     const luaL_Reg methods[] = {{"poll", poll_process}, {"terminate", terminate}, {"close", release},
-                                {"fds", fds},           {"__gc", release},        {NULL, NULL}};
+                                {"fds", fds},           {"stdin_fd", stdin_fd},   {"__gc", release},
+                                {NULL, NULL}};
     luaL_setfuncs(L, methods, 0);
     lua_pushvalue(L, -1);
     lua_setfield(L, -2, "__index");
