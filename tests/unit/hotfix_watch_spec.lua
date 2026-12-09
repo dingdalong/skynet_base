@@ -240,14 +240,47 @@ describe("hotfix_watch", function()
         assert.are.equal("rejected", watch:apply({ root .. "/lualib/base/rpc.lua" }))
     end)
 
-    it("构建期脚本 check_modules.lua 仅对模板根应用 base 短名并拦截冲突", function()
+    it("构建期脚本 check_modules.lua 仅对底座根应用 base 短名并拦截冲突", function()
         write(extra_root .. "/service/custom/init.lua", "return {}")
         write(extra_root .. "/lualib/base/rpc.lua", "return {}")
         local chunk = assert(loadfile("deploy/check_modules.lua", "t"))
-        assert.has_no_error(function() chunk(extra_root, root) end)
+        assert.has_no_error(function() chunk("--base-src", root, extra_root, root) end)
         write(extra_root .. "/lualib/rpc.lua", "return {}")
-        local ok, err = pcall(chunk, extra_root, root)
+        local ok, err = pcall(chunk, "--base-src", root, extra_root, root)
         assert.is_false(ok)
         assert.matches("模块名冲突", tostring(err))
+    end)
+
+    it("默认按 layer_roots 构建三层监控，去前导 ./ 并按 base_root 判定短名层", function()
+        local base_dir = extra_root .. "/base"
+        local plat_dir = extra_root .. "/platform"
+        local app_dir = extra_root .. "/app"
+        write(base_dir .. "/src/lualib/base/rpc.lua", "return {}")
+        write(plat_dir .. "/src/lualib/platform/helper.lua", "return {}")
+        write(app_dir .. "/src/lualib/local_mod.lua", "return {}")
+        local saved_getenv = package.loaded.skynet.getenv
+        finally(function() package.loaded.skynet.getenv = saved_getenv end)
+        package.loaded.skynet.getenv = function(key)
+            if key == "base_root" then return base_dir .. "/" end
+            if key == "layer_roots" then return app_dir .. "/;" .. plat_dir .. "/;" .. base_dir .. "/" end
+            return nil
+        end
+        local HotfixWatch = require("helper.hotfix_watch")
+        local three_watch = HotfixWatch:new(node)
+        assert.same({
+            { path = app_dir .. "/src",  is_base = false },
+            { path = plat_dir .. "/src", is_base = false },
+            { path = base_dir .. "/src", is_base = true },
+        }, three_watch.roots)
+        responses[1] = { true, nil, { updated = { "platform.helper" }, skipped = {} } }
+        responses[11] = { true, nil, { updated = { "platform.helper" }, skipped = {} } }
+        responses[12] = { true, nil, { updated = { "platform.helper" }, skipped = {} } }
+        local status, summary = three_watch:apply({ plat_dir .. "/src/lualib/platform/helper.lua" })
+        assert.are.equal("ok", status, summary)
+        -- 验证前导 ./ 路径在相对根下同样被规范化匹配
+        local rel_watch = HotfixWatch:new(node, {
+            { path = "./src", is_base = true },
+        })
+        assert.are.equal("src", rel_watch.roots[1].path)
     end)
 end)

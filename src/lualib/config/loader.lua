@@ -3,7 +3,7 @@ local Loader = {}
 ---@class server.RuntimeConfig
 ---@field control_dir string 控制文件目录
 ---@field debug_console_port integer? 调试控制台端口（可选）
----@field template_root string 模板根目录
+---@field base_root string 底座根目录
 ---@field skynet_root string Skynet 根目录
 
 ---@class server.DatabaseConfig
@@ -152,16 +152,17 @@ end
 ---@return table
 function Loader.defaults()
     local skynet = require("skynet")
+    local common_root = skynet.getenv("common_root")
     return {
         worker_thread = tonumber(skynet.getenv("thread")),
         runtime = {
             control_dir = "/tmp",
-            template_root = skynet.getenv("template_root"),
+            base_root = skynet.getenv("base_root"),
             skynet_root = skynet.getenv("skynet_root"),
         },
-        protocol = {
-            agent_gateway_schema_dir = skynet.getenv("common_root") .. "proto",
-        },
+        protocol = common_root and {
+            agent_gateway_schema_dir = common_root .. "proto",
+        } or nil,
     }
 end
 
@@ -225,47 +226,6 @@ function Loader.mongo_database_env()
     }
 end
 
----从 APP_DATABASE_CONFIG 环境变量构造应用节点专属数据库连接配置。
----@param service_name string?
----@param required boolean?
----@return server.DatabaseConfig?
-function Loader.app_database(service_name, required)
-    local settings = Loader.env("APP_DATABASE_CONFIG")
-    assert(settings or not required, "业务节点缺少应用数据库连接配置")
-    if not settings then
-        return nil
-    end
-    local ok, assigned = pcall(require("cjson").decode, settings)
-    assert(ok and type(assigned) == "table", "应用数据库连接配置无效")
-    assigned.port = math.tointeger(assigned.port)
-    assigned.service = service_name or "database.base"
-    return assigned
-end
-
----构造应用节点默认配置段。
----@return table
-function Loader.application_defaults()
-    return {}
-end
-
----读取应用节点环境变量覆盖。
----@return table?
-function Loader.application_env()
-    local id = Loader.env("APP_ID")
-    local schema = Loader.env("APP_SCHEMA")
-    local instances = Loader.env_number("APP_INSTANCES")
-    local key = Loader.env("APP_REGISTRATION_KEY")
-    if not id and not schema and instances == nil and not key then
-        return nil
-    end
-    return {
-        id = id,
-        schema = schema,
-        instances = instances,
-        key = key,
-    }
-end
-
 ---读取集群对端地址环境变量，优先完整 host:port，回退本地端口。
 ---@param addr_env string
 ---@param port_env string?
@@ -280,60 +240,6 @@ function Loader.cluster_peer(addr_env, port_env)
         return "127.0.0.1:" .. port
     end
     return nil
-end
-
----构造应用节点共享集群默认配置。
----@return server.ClusterConfig
-function Loader.app_cluster()
-    return {
-        bind_host = "127.0.0.1",
-        port = 0,
-        peers = {
-            center = "127.0.0.1:18081",
-        },
-        exposed = {
-            [".app_endpoint"] = {
-                commands = {
-                    hello = true,
-                    request = true,
-                    drain = true,
-                    finish = true,
-                },
-            },
-        },
-    }
-end
-
----读取应用节点共享集群环境变量覆盖。
----@return table?
-function Loader.app_cluster_env()
-    local bind_host = Loader.env("CLUSTER_BIND_HOST")
-    local port = Loader.env_number("APP_CLUSTER_PORT")
-    local center = Loader.cluster_peer("APP_CENTER_ADDR", "APP_CENTER_PORT")
-    if not bind_host and port == nil and not center then
-        return nil
-    end
-    return {
-        bind_host = bind_host,
-        port = port,
-        peers = center and {
-            center = center,
-        } or nil,
-    }
-end
-
----规范化并校验应用节点公共配置段。
----@param config table
-function Loader.normalize_application(config)
-    local app = Loader.table_field(config.application or {}, "application")
-    config.application = app
-    app.instances = app.instances or config.worker_thread
-end
-
----@param config table
-function Loader.validate_application(config)
-    local app = Loader.table_field(config.application, "application")
-    Loader.integer_field(app.instances, "application.instances", 1, 32)
 end
 
 ---@param cluster table
@@ -394,8 +300,10 @@ local function validate_template(config)
     if runtime.debug_console_port ~= nil then
         Loader.integer_field(runtime.debug_console_port, "runtime.debug_console_port", 1, 65535)
     end
-    local protocol = Loader.table_field(config.protocol, "protocol")
-    Loader.string_field(protocol.agent_gateway_schema_dir, "protocol.agent_gateway_schema_dir")
+    if config.protocol ~= nil then
+        local protocol = Loader.table_field(config.protocol, "protocol")
+        Loader.string_field(protocol.agent_gateway_schema_dir, "protocol.agent_gateway_schema_dir")
+    end
     if config.cluster ~= nil then
         validate_cluster(Loader.table_field(config.cluster, "cluster"))
     end

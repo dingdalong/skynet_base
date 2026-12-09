@@ -6,10 +6,8 @@
 
 | 场景 | 用什么 | 源码（以源码为准） |
 | --- | --- | --- |
-| 启动独立平台节点、探针文件与逆序关服 | `require("node").init(fn)`、`node:launch`、`node:status` | [node.lua](../src/lualib/base/node.lua) |
+| 启动独立节点、探针文件与逆序关服 | `require("node").init(fn)`、`node:launch`、`node:status` | [node.lua](../src/lualib/base/node.lua) |
 | 统一服务托管壳与命令白名单 | 入口 [service/init.lua](../src/service/init.lua)；`require("service").start` | [service.lua](../src/lualib/base/service.lua) |
-| 启动标准业务应用节点 | `require("app_host").start(after_workers)`；默认入口 [app_main.lua](../src/app_main.lua) | [app_host.lua](../src/lualib/base/app_host.lua) |
-| 业务应用注册心跳、路由转发与通知队列 | 内置单实例服务 `.app_endpoint` | [app_endpoint/init.lua](../src/service/app_endpoint/init.lua) |
 | 节点内服务间 RPC | `require("rpc")`：`call` / `call_timeout` / `call_no_timeout` / `send` | [rpc.lua](../src/lualib/base/rpc.lua) |
 | 统一结构化服务日志 | `require("log")`：`info`、`failure` | [log.lua](../src/lualib/base/log.lua) |
 
@@ -30,18 +28,9 @@
 
 ---
 
-## 二、业务应用 Actor 契约（`app_host` + `.app_endpoint`）
+## 二、业务应用端点
 
-通过 `app_host.start()` 启动的业务应用会自动完成：拉起 `.database` → 加载应用 Protobuf Schema → 按 `application.instances` 拉起业务 worker → 监听集群端口并启动 `.app_endpoint`。
-
-业务服务只需满足：
-
-- 入口位于 `src/service/<app_module>/init.lua`（模块名取 `app_id` 并将连字符 `-` 转为 `_`）。
-- 白名单至少包含 `handle_request = true` 与 `drain = true`。
-- `handle_request(context, identity, name, args)` 返回响应 table，`.app_endpoint` 会自动按 `*Req → *Res` 编码回包。
-- 主动推送通知时调用 `rpc.send(context.source, "publish", identity.username, "<AppPrefix>XxxNtf", args)`（`.app_endpoint` 校验来源 worker 必须与该用户哈希槽位一致）。
-- `drain()` 等待进行中任务收尾并返回 `true`。
-- 完整最小示例参考 `server/server_template/tests/fixtures/echo/`。
+`skynet_agent` 平台的 `platform.app_host`、`.app_endpoint` 与业务应用 Actor 契约维护在 [平台扩展层说明](../../platform_sdk/README.md)。
 
 ---
 

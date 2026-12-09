@@ -1,10 +1,9 @@
 FROM debian:13 AS build-tools
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev libreadline-dev libarchive-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev libreadline-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/skynet/server/server_template
 
 FROM build-tools AS build
-COPY common/native ../../common/native
 COPY server/server_template/toolchain.mk ./toolchain.mk
 COPY server/server_template/3rd ./3rd
 COPY server/server_template/native ./native
@@ -14,7 +13,7 @@ RUN --network=none sh deploy/build-luaposix.sh \
     && cp -R /opt/posix/posix ./luaclib/posix
 
 FROM debian:13 AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates libarchive13t64 \
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/skynet/server/server_template
 COPY --from=build /opt/skynet/server/server_template/3rd/skynet/skynet ./3rd/skynet/skynet
@@ -27,31 +26,13 @@ COPY server/server_template/3rd/skynet/service ./3rd/skynet/service
 COPY server/server_template/3rd/lua-protobuf/*.lua ./3rd/lua-protobuf/
 COPY server/server_template/3rd/luaposix/LICENSE /usr/share/doc/luaposix/copyright
 COPY common/enum ../../common/enum
-COPY common/proto/wire.json ../../common/proto/
 COPY server/server_template/etc/config.path server/server_template/etc/export_path.lua ./etc/
 COPY server/server_template/src/lualib ./src/lualib
 COPY server/server_template/src/clusteragent.lua server/server_template/src/clustersender.lua ./src/
 COPY server/server_template/src/service/init.lua ./src/service/init.lua
 COPY server/server_template/src/service/database ./src/service/database
-COPY server/server_template/deploy/check_protocol.lua server/server_template/deploy/check_modules.lua server/server_template/deploy/stamp-version.sh ./deploy/
+COPY server/server_template/deploy/check_modules.lua server/server_template/deploy/stamp-version.sh ./deploy/
 ENTRYPOINT ["../server_template/3rd/skynet/skynet"]
-
-FROM runtime AS app
-COPY server/server_template/src/app_main.lua ./src/
-COPY server/server_template/src/service/app_endpoint ./src/service/app_endpoint
-# 派生应用沿用这个工作目录，只需加入协议、服务入口和 VERSION。
-WORKDIR /opt/skynet/server/app
-COPY server/server_template/etc/app ./etc
-CMD ["etc/config"]
-
-FROM app AS echo-fixture
-ENV APP_SCHEMA=echo.proto APP_INSTANCES=1
-COPY server/server_template/tests/fixtures/echo/echo.proto ../../common/proto/
-COPY server/server_template/tests/fixtures/echo/init.lua ./src/service/echo/init.lua
-COPY server/server_template/tests/fixtures/echo/VERSION ./VERSION
-RUN ../server_template/bin/lua ../server_template/deploy/check_protocol.lua echo echo.proto \
-    && ../server_template/bin/lua ../server_template/deploy/check_modules.lua
-RUN sh ../server_template/deploy/stamp-version.sh VERSION
 
 FROM build-tools AS dev-tools
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -71,7 +52,6 @@ RUN curl -fsSL https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.
     && luarocks install busted 2.3.0-1 \
     && rm -rf /tmp/luarocks-3.13.0
 COPY common/enum ../../common/enum
-COPY common/proto ../../common/proto
 COPY server/server_template/etc ./etc
 COPY server/server_template/src ./src
 COPY server/server_template/deploy ./deploy

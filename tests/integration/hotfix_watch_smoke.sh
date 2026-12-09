@@ -53,7 +53,8 @@ for entry in 3rd luaclib bin etc deploy; do
 done
 
 cat >"$project/etc/config" <<'EOF'
-template_root = "../server_template/"
+base_root = "../server_template/"
+extra_lua_path = "../../common/enum/?.lua;"
 thread = 2
 include "../../server_template/etc/config.path"
 EOF
@@ -98,7 +99,7 @@ package.loaded["etc.cfg"] = {
     runtime = {
         control_dir = os.getenv("NODE_CONTROL_DIR") or "/tmp",
         debug_console_port = tonumber(os.getenv("SKYNET_DEBUG_CONSOLE_PORT") or ""),
-        template_root = "../server_template/",
+        base_root = "../server_template/",
     },
 }
 local node = require("node")
@@ -108,9 +109,9 @@ node.init(function(instance)
 end)
 EOF
 
-# 1. 验证构建期 check_modules.lua 拦截项目与模板模块名冲突
+# 1. 验证构建期 check_modules.lua 拦截项目与底座模块名冲突
 mkdir -p "$project/src/lualib/network"
-printf 'return {}\n' >"$project/src/lualib/network/frame.lua"
+printf 'return {}\n' >"$project/src/lualib/network/nodes.lua"
 conflict_status=0
 (cd "$project" && ../server_template/bin/lua ../server_template/deploy/check_modules.lua) \
     >"$conflict_log" 2>&1 || conflict_status=$?
@@ -139,7 +140,7 @@ wait_file "$peer_pid" "$temp_dir/ctrl-peer/skynet-ready"
 output=$(
     cd "$template_dir"
     HOTFIX_WATCH_PROJECT_ROOT="$project" \
-    HOTFIX_WATCH_TEMPLATE_ROOT="$template" \
+    HOTFIX_WATCH_BASE_ROOT="$template" \
     HOTFIX_WATCH_CONTROL_DIR="$temp_dir/ctrl-main" \
     HOTFIX_WATCH_LOG="$node_log" \
     HOTFIX_WATCH_CONTROL_PORT="$port" \

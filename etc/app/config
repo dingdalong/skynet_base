@@ -1,4 +1,0 @@
-template_root = "../server_template/"
-start = "app_main"
-
-include "../../server_template/etc/config.path"

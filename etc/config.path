@@ -1,10 +1,11 @@
-root = "./"
-common_root = "../../common/"
--- 业务节点指定同级模板目录，模板自己的测试直接从模板目录启动。
-template_root = template_root or root
-skynet_root = template_root .. "3rd/skynet/"
+root = root or "./"
+-- 业务节点指定同级底座目录，底座自己的测试直接从底座目录启动。
+base_root = base_root or root
+skynet_root = base_root .. "3rd/skynet/"
+extra_layers = extra_layers or ""
+extra_lua_path = extra_lua_path or ""
 
-preload = template_root .. "src/lualib/base/preload.lua"
+preload = base_root .. "src/lualib/base/preload.lua"
 thread = thread or 8
 --logger = "./logs/skynet.log"
 logpath = logpath or "."
@@ -15,26 +16,55 @@ cpath = skynet_root .. "cservice/?.so"
 enablessl = true
 -- daemon = "./skynet.pid"
 
-local project_service = ""
-local project_lua_path = ""
-local project_cpath = ""
-if root ~= template_root then
-    project_service = root .. "src/?.lua;"
-    project_lua_path = root .. "?.lua;" .. root .. "?/init.lua;" ..
-        root .. "src/lualib/?.lua;" .. root .. "src/lualib/?/init.lua;" ..
-        root .. "src/service/?.lua;" .. root .. "src/service/?/init.lua;"
-    project_cpath = root .. "luaclib/?.so;"
+local function normalize_layer(dir)
+    if dir == nil or dir == "" then
+        return nil
+    end
+    dir = dir:gsub("/+$", "")
+    if dir == "" or dir == "." then
+        return "./"
+    end
+    return dir .. "/"
 end
 
-luaservice = project_service .. template_root .. "src/?.lua;" ..
-    skynet_root .. "service/?.lua;" .. template_root .. "src/service/init.lua;"
+local layers = {}
+local seen = {}
+local function add_layer(dir)
+    local norm = normalize_layer(dir)
+    if norm and not seen[norm] then
+        seen[norm] = true
+        layers[#layers + 1] = norm
+    end
+end
+
+add_layer(root)
+for entry in extra_layers:gmatch("[^;]+") do
+    add_layer(entry)
+end
+local norm_base = normalize_layer(base_root)
+add_layer(norm_base)
+
+local layer_services = ""
+local layer_lua_paths = ""
+local layer_cpaths = ""
+local roots_joined = ""
+for index = 1, #layers do
+    local dir = layers[index]
+    roots_joined = (roots_joined == "" and dir) or (roots_joined .. ";" .. dir)
+    layer_services = layer_services .. dir .. "src/?.lua;"
+    layer_lua_paths = layer_lua_paths
+        .. dir .. "?.lua;" .. dir .. "?/init.lua;"
+        .. dir .. "src/lualib/?.lua;" .. dir .. "src/lualib/?/init.lua;"
+        .. (dir == norm_base and (dir .. "src/lualib/base/?.lua;") or "")
+        .. dir .. "src/service/?.lua;" .. dir .. "src/service/?/init.lua;"
+    layer_cpaths = layer_cpaths .. dir .. "luaclib/?.so;"
+end
+
+layer_roots = roots_joined
+luaservice = layer_services .. skynet_root .. "service/?.lua;" .. norm_base .. "src/service/init.lua;"
 lualoader = skynet_root .. "lualib/loader.lua"
-lua_path = skynet_root .. "lualib/?.lua;" .. skynet_root .. "lualib/?/init.lua;" ..
-    common_root .. "enum/?.lua;" .. common_root .. "?.lua;" .. common_root .. "?/init.lua;" ..
-    project_lua_path ..
-    template_root .. "?.lua;" .. template_root .. "?/init.lua;" ..
-    template_root .. "src/lualib/?.lua;" .. template_root .. "src/lualib/?/init.lua;" ..
-    template_root .. "src/lualib/base/?.lua;" ..
-    template_root .. "src/service/?.lua;" .. template_root .. "src/service/?/init.lua;" ..
-    template_root .. "3rd/lua-protobuf/?.lua;" .. template_root .. "3rd/lua-protobuf/?/init.lua"
-lua_cpath = skynet_root .. "luaclib/?.so;" .. project_cpath .. template_root .. "luaclib/?.so"
+lua_path = skynet_root .. "lualib/?.lua;" .. skynet_root .. "lualib/?/init.lua;"
+    .. extra_lua_path
+    .. layer_lua_paths
+    .. norm_base .. "3rd/lua-protobuf/?.lua;" .. norm_base .. "3rd/lua-protobuf/?/init.lua"
+lua_cpath = skynet_root .. "luaclib/?.so;" .. layer_cpaths:gsub(";$", "")

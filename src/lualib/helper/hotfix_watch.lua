@@ -6,16 +6,36 @@ local log = require("log")
 
 ---@class helper.HotfixRoot
 ---@field path string
----@field is_template boolean
+---@field is_base boolean
 
 ---@class helper.HotfixWatch
----@field new fun(self: helper.HotfixWatch, node: base.Node, roots: (string|string[])?): helper.HotfixWatch
+---@field new fun(self: helper.HotfixWatch, node: base.Node, roots: (string|string[]|helper.HotfixRoot[])?): helper.HotfixWatch
 ---@field node base.Node
 ---@field roots helper.HotfixRoot[]
 ---@field closing boolean
 ---@field applying boolean
 ---@field waiters thread[]?
 local HotfixWatch = class()
+
+---@param path string
+---@return string
+local function normalize_root(path)
+    local normalized = path:gsub("/+$", "")
+    while normalized:sub(1, 2) == "./" do
+        normalized = normalized:sub(3)
+    end
+    if normalized == "." then
+        return ""
+    end
+    return normalized
+end
+
+---@param layer_dir string
+---@return string
+local function layer_src_path(layer_dir)
+    local normalized = normalize_root(layer_dir)
+    return normalized == "" and "src" or (normalized .. "/src")
+end
 
 ---@param map table<string, any>
 ---@return string[]
@@ -31,24 +51,41 @@ end
 ---@return helper.HotfixRoot[]
 local function default_roots()
     local config = package.loaded["etc.cfg"]
-    local template_root = config and config.runtime and config.runtime.template_root
-    if type(template_root) == "string" and template_root ~= "" and template_root ~= "./" then
-        local template_src = template_root:gsub("/+$", "") .. "/src"
-        if lfs.symlinkattributes(template_src, "mode") == "directory" then
+    local raw_base = (skynet.getenv and skynet.getenv("base_root"))
+        or (config and config.runtime and config.runtime.base_root)
+        or "./"
+    local base_norm = normalize_root(raw_base)
+    local raw_layers = skynet.getenv and skynet.getenv("layer_roots")
+    if type(raw_layers) == "string" and raw_layers ~= "" then
+        local roots = {}
+        for entry in raw_layers:gmatch("[^;]+") do
+            local norm = normalize_root(entry)
+            local src = layer_src_path(entry)
+            if lfs.symlinkattributes(src, "mode") == "directory" then
+                roots[#roots + 1] = { path = src, is_base = (norm == base_norm) }
+            end
+        end
+        if #roots > 0 then
+            return roots
+        end
+    end
+    if base_norm ~= "" then
+        local base_src = base_norm .. "/src"
+        if lfs.symlinkattributes(base_src, "mode") == "directory" then
             return {
-                { path = "src",        is_template = false },
-                { path = template_src, is_template = true },
+                { path = "src",    is_base = false },
+                { path = base_src, is_base = true },
             }
         end
     end
-    return { { path = "src", is_template = true } }
+    return { { path = "src", is_base = true } }
 end
 
 ---@param relative string
----@param is_template boolean
+---@param is_base boolean
 ---@return string?
-local function module_name(relative, is_template)
-    local name = (is_template and relative:match("^lualib/base/(.+)%.lua$"))
+local function module_name(relative, is_base)
+    local name = (is_base and relative:match("^lualib/base/(.+)%.lua$"))
         or relative:match("^lualib/(.+)%.lua$")
         or relative:match("^service/([^/]+/.+)%.lua$")
     if not name then
@@ -64,13 +101,14 @@ local function resolve_module(roots, path)
     if type(path) ~= "string" or path == "" or path:find("%z") then
         return nil
     end
+    local clean_path = normalize_root(path)
     for _, root in ipairs(roots) do
-        local prefix = root.path:gsub("/+$", "") .. "/"
-        if path:sub(1, #prefix) == prefix then
-            local relative = path:sub(#prefix + 1)
+        local prefix = normalize_root(root.path) .. "/"
+        if clean_path:sub(1, #prefix) == prefix then
+            local relative = clean_path:sub(#prefix + 1)
             if relative ~= "" and not relative:find("..", 1, true) and relative:sub(1, 1) ~= "/"
-                and lfs.symlinkattributes(path, "mode") == "file" then
-                local mod = module_name(relative, root.is_template)
+                and lfs.symlinkattributes(clean_path, "mode") == "file" then
+                local mod = module_name(relative, root.is_base)
                 if mod and not hotfix.non_hotfixable(mod) then
                     return mod
                 end
@@ -81,18 +119,24 @@ local function resolve_module(roots, path)
 end
 
 ---@param node base.Node
----@param roots (string|string[])?
+---@param roots (string|string[]|helper.HotfixRoot[])?
 function HotfixWatch:ctor(node, roots)
     self.node = node
     if type(roots) == "string" then
-        self.roots = { { path = roots, is_template = true } }
+        self.roots = { { path = normalize_root(roots), is_base = true } }
     elseif type(roots) == "table" then
         self.roots = {}
         for index, entry in ipairs(roots) do
             if type(entry) == "table" then
-                self.roots[index] = { path = entry.path, is_template = entry.is_template == true }
+                self.roots[index] = {
+                    path = normalize_root(entry.path),
+                    is_base = entry.is_base == true,
+                }
             else
-                self.roots[index] = { path = entry, is_template = index == #roots }
+                self.roots[index] = {
+                    path = normalize_root(entry),
+                    is_base = index == #roots,
+                }
             end
         end
     else

@@ -1,6 +1,6 @@
 local skynet = require("skynet")
 local support = require("testkit.support")
-local filesystem = require("agent_filesystem")
+local stdlib = require("posix.stdlib")
 
 local function replace(source, needle, value)
     local first, last = source:find(needle, 1, true)
@@ -19,14 +19,14 @@ end
 skynet.start(function()
     local ok, failure = xpcall(function()
         local project_root = assert(os.getenv("HOTFIX_WATCH_PROJECT_ROOT"))
-        local template_root = assert(os.getenv("HOTFIX_WATCH_TEMPLATE_ROOT"))
+        local base_root = assert(os.getenv("HOTFIX_WATCH_BASE_ROOT"))
         local control_dir = assert(os.getenv("HOTFIX_WATCH_CONTROL_DIR"))
         local logfile = assert(os.getenv("HOTFIX_WATCH_LOG"))
         local port = assert(tonumber(os.getenv("HOTFIX_WATCH_CONTROL_PORT")))
-        assert(filesystem.realpath(project_root) ~= filesystem.realpath("."),
+        assert(stdlib.realpath(project_root) ~= stdlib.realpath("."),
             "热修测试只能修改隔离副本")
-        assert(filesystem.realpath(template_root) ~= filesystem.realpath("."),
-            "热修测试不能修改仓库模板目录")
+        assert(stdlib.realpath(base_root) ~= stdlib.realpath("."),
+            "热修测试不能修改仓库底座目录")
 
         local request_seq = 0
         local function log(offset) return support.read(logfile):sub((offset or 0) + 1) end
@@ -82,8 +82,8 @@ skynet.start(function()
 
         local worker_abs = project_root .. "/src/service/watch_worker/init.lua"
         local helper_abs = project_root .. "/src/lualib/watch_helper.lua"
-        local node_abs = template_root .. "/src/lualib/base/node.lua"
-        local service_abs = template_root .. "/src/lualib/base/service.lua"
+        local node_abs = base_root .. "/src/lualib/base/node.lua"
+        local service_abs = base_root .. "/src/lualib/base/service.lua"
         local worker_rel = "src/service/watch_worker/init.lua"
         local helper_rel = "src/lualib/watch_helper.lua"
         local node_rel = "../server_template/src/lualib/base/node.lua"

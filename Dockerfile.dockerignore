@@ -1,8 +1,6 @@
 **
 !server/server_template/**
 !common/enum/**
-!common/native/**
-!common/proto/**
 **/.git
 **/.git/**
 **/*.o
@@ -17,8 +15,6 @@
 **/._*
 **/.env
 **/__pycache__
-common/native/agent_runtime/build/
-common/native/agent_runtime/build/**
 server/server_template/bin/
 server/server_template/bin/**
 server/server_template/build/
