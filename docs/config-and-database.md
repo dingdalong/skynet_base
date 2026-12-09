@@ -1,0 +1,59 @@
+# 配置加载与 MongoDB 访问
+
+本手册说明如何接入模板配置体系（`config.loader`），以及如何通过 `.database` 访问和扩展 MongoDB 服务。
+
+## 能力与源码入口
+
+| 场景 | 用什么 | 源码（以源码为准） |
+| --- | --- | --- |
+| 配置合并、环境变量读取与字段校验 | `require("config.loader")` | [loader.lua](../src/lualib/config/loader.lua) |
+| MongoDB 基础读写与子类继承基类 | `require("database.base")`（运行期注册为 `.database`） | [base.lua](../src/service/database/base.lua) |
+
+---
+
+## 一、配置体系与环境变量红线
+
+### 怎么接入
+
+每个独立节点在 `etc/cfg/` 下维护 3 个文件（最简业务应用直接复用模板内置的 `etc/app/cfg/`）：
+
+1. `etc/cfg/common.lua`：基于 `loader.defaults()` 组装默认配置，按节点类型合入 `loader.mongo_database(...)` / `loader.app_database(...)`、`loader.application_defaults()`、`loader.app_cluster()`。
+2. `etc/cfg/schema.lua`：提供 `env(loader)`、`normalize(config)`（可选）和 `validate(config, loader)`，只负责声明和校验**本项目自有配置段**。
+3. `etc/cfg/init.lua`：一行 `return require("config.loader").load(require("etc.cfg.schema"))`。
+
+配置合并顺序：`common` 默认值 → `SKYNET_CFG_OVERRIDE` 文件覆盖 → 环境变量覆盖 → `normalize` → 模板段校验 → 项目段校验。
+
+### 可复用的校验器（都在 `loader.lua`）
+
+- 环境变量读取：`env`、`env_number`、`cluster_peer`（空字符串自动视为 `nil`）。
+- 类型与格式校验：`integer_field`、`string_field`、`table_field`、`boolean_field`、`endpoint_field`（`host:port`）、`safe_absolute_path`（禁 `..`）。
+- 单元测试直接调用纯函数 `loader.build(common, override, schema, env)`，无需污染进程环境变量。
+
+### 红线
+
+- **`os.getenv` 与 `skynet.getenv` 只准出现在 `etc/cfg/` 和 `config.loader`**，业务服务与工具运行时一律通过 `require("etc.cfg")` 读取已校验配置。
+- 模板公共配置段（`runtime`、`database`、`protocol`、`worker_thread`、`cluster`）由 `config.loader` 统一校验，各项目不要重复写校验逻辑。
+
+---
+
+## 二、MongoDB 访问与子类扩展
+
+### 常规读写（通过 `.database` RPC）
+
+业务服务统一用 `rpc.call(".database", cmd, collection, ...)`（关键持久化用 `rpc.call_no_timeout`）调用基类命令：
+
+- 查询：`find`、`find_one`、`find_page(collection, filter, after?)`（按 `_id` 游标分页，单页上限 64 条或 1 MiB，避免超大 RPC 帧）。
+- 写入：`insert`、`replace_one`、`store_fields`（均内置 `writeConcern: { w = 1, j = true }`，返回确认影响的条数）。
+
+### 何时继承 `database.base`
+
+当节点需要**自定义集合索引**（唯一索引、TTL 索引）或**带校验的原子更新命令**时：
+
+1. 在本项目新建 `src/service/database/init.lua`，通过 `setmetatable(class(), { __index = Base })` 继承 `database.base`，并用元表继承 `Base.commands`。
+2. 覆盖 `initial_collection`，在 `init()` 中先调 `Base.init(self)` 再建集合与索引；可复用的保护方法见 [base.lua](../src/service/database/base.lua) 中的 `ensure_collection`、`write`、`get_collection`、`collect`。
+3. 在项目 `etc/cfg/common.lua` 将 `database.service` 设为 `"database"`。可参照 `server/gateway/src/service/database/init.lua`。
+
+### 避坑边界
+
+- 不要在日志里打印 MongoDB 原始报错详情（可能包含文档明文），基类只记录错误码。
+- 写库超时（`error_code.timeout`）不代表未落盘：需要幂等设计或脏标记回读对账，切勿盲目假定失败。
