@@ -1,6 +1,6 @@
-# Skynet 通用服务端底座（`skynet-base`）
+# Skynet 通用服务端底座（`skynet_base`）
 
-`skynet-base` 是可跨项目复用的通用 Skynet + Lua 5.5 服务端运行底座与开发框架，可通过 Git Submodule 挂载到各业务仓库的 `server/skynet_base/` 目录。
+`skynet_base` 是可跨项目复用的通用 Skynet + Lua 5.5 服务端运行底座与开发框架，可通过 Git Submodule 挂载到各业务仓库的 `server/skynet_base/` 目录。
 
 它提供开箱即用的基础能力：Skynet 运行时、Lua 5.5 标准库扩展、类与热修内核、节点启动与逆序单阶段关服、节点内超时 RPC、集群大小包保序与可选白名单鉴权、配置合并校验器、MongoDB 基类、共享 Protobuf 与加密扩展、格式化工具链与测试脚手架。
 
@@ -29,7 +29,7 @@
 
 ```mermaid
 flowchart LR
-    SRC["skynet-base 源码与 3rd 子模块"] --> BUILD["build 镜像 (编译期)"]
+    SRC["skynet_base 源码与 3rd 子模块"] --> BUILD["build 镜像 (编译期)"]
     BUILD --> RUNTIME["runtime 镜像 (独立节点底座)"]
     BUILD --> DEV["dev 镜像 (单测与集成测试)"]
     BUILD --> FMT["formatter 镜像 (LuaLS / clang-format)"]
@@ -99,3 +99,30 @@ python3 .agents/skills/skynet-base/scripts/check_base_sdk.py       # 底座文�
 | `cluster.auth 为 none 时禁止配置 cluster.exposed` | 免鉴权模式不读取白名单，删除 `cluster.exposed` 或改用 `"allowlist"` |
 | `stamp-version.sh` 失败 | `VERSION` 不是纯 `主.次.修订` 三段式数字 |
 | `热更新不能新增/删除字段` / `不能修改数据字段` | 改动超出不停服热修范围，须重建镜像重启生效 |
+
+---
+
+## 六、跨项目 Submodule 协作与防分叉纪律
+
+多个业务仓共用 `skynet_base` 时，统一遵循以下纪律，避免底座分叉、悬空提交与误发坏 tag：
+
+1. **单一主干 + 业务仓钉 tag + 统一 SHA-1**：
+   - `skynet_base` 只维护一条经独立 Docker CI（`Skynet Base CI`）保护的 `main` 分支，**严禁为单个业务仓开设长期定制分支**；
+   - 业务仓与底座仓均保持默认 **SHA-1** 对象格式（切勿选用 SHA-256，否则无法挂载 SHA-1 子模块）；
+   - 业务仓默认钉在稳定 tag（如 `v0.1.0`），按需升级。
+2. **HTTPS 拉取 + 本机 SSH 推送 + 防悬空检查**：
+   - `.gitmodules` 统一使用 HTTPS 地址，保证 CI 与新环境无需 SSH 密钥即可递归克隆；
+   - 开发者本机建议一次性配置全局规则（拉取继续走 HTTPS，推送自动走 SSH，并拦截未推送的子模块提交）：
+     ```bash
+     git config --global url."git@github.com:<owner>/".pushInsteadOf "https://github.com/<owner>/"
+     git config --global push.recurseSubmodules check
+     ```
+3. **跨仓联调四步节奏（防 detached HEAD 与坏 tag）**：
+   1. **本地联调**：在业务仓内就地改底座前，先执行 `git -C server/skynet_base switch main` 脱离 detached HEAD，改完在底座和业务仓跑完本地验证；
+   2. **先推 `main` 验 CI**：提交并推送 `skynet_base` 的 `main`，等待 GitHub Actions `Skynet Base CI` 变绿；
+   3. **在绿色提交上打 tag**：确认 CI 通过后再打新 tag（如 `v0.1.1`）并推送 tag；
+   4. **业务仓切回新 tag**：执行 `git -C server/skynet_base checkout v0.1.1`，再提交并推送业务仓。
+4. **双向回流与职责边界**：
+   - 纯 Lua / Skynet / K8s 网络与运行时通用能力及踩坑（`SB-*`）回流 `skynet_base`；
+   - 特定业务协议、平台控制面与单产品部署约定留在对应业务仓或业务中间层；
+   - 运维/热修等脚本待至少两个真实业务仓出现共同需求后再按真实场景抽回 `skynet_base`。

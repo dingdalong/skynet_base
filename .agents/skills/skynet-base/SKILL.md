@@ -20,7 +20,7 @@ metadata:
 | 接入 `config.loader` 环境变量校验、通过 `.database` 读写或继承 `database.base` 建索引 | [config-and-database.md](../../../docs/config-and-database.md) |
 | 配置必填 `cluster.auth`（`"none"` / `"allowlist"`）、跨节点保序与断连重连 | [network.md](../../../docs/network.md) |
 | `helper/*`（加密/哈希/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、`testkit/*` 与 `project.mk` | [helpers-native-and-testing.md](../../../docs/helpers-native-and-testing.md) |
-| 底座镜像分层、独立接入步骤、构建期校验与排障 | [README.md](../../../README.md) |
+| 底座镜像分层、独立接入步骤、构建期校验、排障与 Submodule 防分叉纪律 | [README.md](../../../README.md) |
 
 ## 2. 放业务仓、增强旧模块、还是进 `skynet-base`？
 
@@ -50,3 +50,11 @@ metadata:
 python3 .agents/skills/skynet-base/scripts/check_base_sdk.py
 make images dev-image formatter-image test test-integration check-format
 ```
+
+## 5. Submodule 跨项目协作纪律
+
+在业务仓内修改 `server/skynet_base/` 时，必须遵循 [跨项目 Submodule 协作与防分叉纪律](../../../README.md#六跨项目-submodule-协作与防分叉纪律)：
+
+- 严禁为单个业务项目在 `skynet_base` 开设定制分支；业务仓与底座仓均保持默认 **SHA-1** 对象格式。
+- 就地修改底座前先 `git switch main` 避开 detached HEAD；遵循「本地联调验证 → 推送 `skynet_base` `main` 确认 CI 绿 → 打新 tag → 业务仓切到该 tag」顺序。
+- 未经用户明确指令，Agent 只修改工作区并跑验证，不替用户提交、打 tag 或推送。
