@@ -102,7 +102,7 @@ skynet.start(function()
         support.contains(call_worker(1), "count=2 worker=WORKER_V1 helper=HELPER_V1")
         support.write(worker_abs, worker_src)
 
-        -- 1. 双根热修成功（项目源码 + 模板源码）
+        -- 1. 双根热修成功（项目源码 + 底座源码）
         local worker_v2 = replace(worker_src, "WORKER_V1", "WORKER_V2")
         local helper_v2 = replace(helper_src, "HELPER_V1", "HELPER_V2")
         local node_v2 = replace(node_src, "function Node:status()",
@@ -119,7 +119,7 @@ skynet.start(function()
         local start = offset()
         support.contains(support.console(port, 'call .main "status"'), ".watch_worker_1")
         support.until_true(function() return log(start):find("AUTO_NODE_V2", 1, true) end,
-            "模板 node.lua 热修未生效")
+            "底座 node.lua 热修未生效")
 
         -- 2. 语法错误预检查直接拒绝，所有服务保持旧实现，修正后重试成功
         local helper_v3 = replace(helper_src, "HELPER_V1", "HELPER_V3")
@@ -149,7 +149,7 @@ skynet.start(function()
         }, { worker_rel, helper_rel }, "ok", "已生效")
         support.contains(call_worker(1), "count=7 worker=WORKER_V3 helper=HELPER_V3")
 
-        -- 4. 兼容性错误导致部分更新（模板 service.lua 在 .main 更新、worker 拒绝）并重新热修回滚
+        -- 4. 兼容性错误导致部分更新（底座 service.lua 在 .main 更新、worker 拒绝）并重新热修回滚
         local service_v2 = replace(service_src, "function Service:dispatch(session, source, command, ...)",
             'function Service:dispatch(session, source, command, ...)\n    skynet.error("AUTO_SERVICE_V2")')
         local compat_summary = apply_batch({

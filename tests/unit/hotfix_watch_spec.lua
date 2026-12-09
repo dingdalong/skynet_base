@@ -180,7 +180,7 @@ describe("hotfix_watch", function()
         assert.are.equal(0, #requests_sent)
     end)
 
-    it("支持多根目录，仅模板根启用 lualib/base 短名并拦截模块名冲突", function()
+    it("支持多根目录，仅底座根启用 lualib/base 短名并拦截模块名冲突", function()
         write(extra_root .. "/service/custom/init.lua", "return { version = 1 }")
         write(extra_root .. "/lualib/base/rpc.lua", "return { version = 2 }")
         write(extra_root .. "/lualib/rpc.lua", "return { version = 3 }")
@@ -240,31 +240,58 @@ describe("hotfix_watch", function()
         assert.are.equal("rejected", watch:apply({ root .. "/lualib/base/rpc.lua" }))
     end)
 
-    it("构建期脚本 check_modules.lua 仅对底座根应用 base 短名并拦截冲突", function()
-        write(extra_root .. "/service/custom/init.lua", "return {}")
-        write(extra_root .. "/lualib/base/rpc.lua", "return {}")
-        local chunk = assert(loadfile("deploy/check_modules.lua", "t"))
-        assert.has_no_error(function() chunk("--base-src", root, extra_root, root) end)
-        write(extra_root .. "/lualib/rpc.lua", "return {}")
-        local ok, err = pcall(chunk, "--base-src", root, extra_root, root)
+    it("构建期脚本 check_modules.lua 按 etc/config 仅对底座根应用 base 短名并拦截冲突", function()
+        local base_dir = extra_root .. "/base"
+        local plat_dir = extra_root .. "/platform"
+        local app_dir = extra_root .. "/app"
+        local common_enum = extra_root .. "/common/enum"
+        local repo_base = assert(lfs.currentdir())
+        write(base_dir .. "/src/lualib/base/rpc.lua", "return {}")
+        write(plat_dir .. "/src/lualib/base/rpc.lua", "return {}")
+        write(app_dir .. "/src/service/custom/init.lua", "return {}")
+        write(common_enum .. "/error_code.lua", "return {}")
+        write(app_dir .. "/etc/config", string.format(
+            "base_root = %q\nextra_layers = %q\nextra_lua_path = %q\ninclude %q\n",
+            base_dir .. "/",
+            plat_dir .. "/",
+            common_enum .. "/?.lua;",
+            repo_base .. "/etc/config.path"
+        ))
+
+        local chunk = assert(loadfile(repo_base .. "/deploy/check_modules.lua", "t"))
+        local saved_cwd = assert(lfs.currentdir())
+        finally(function() assert(lfs.chdir(saved_cwd)) end)
+        assert(lfs.chdir(app_dir))
+
+        assert.has_no_error(function() chunk() end)
+
+        write(plat_dir .. "/src/lualib/rpc.lua", "return {}")
+        local ok, err = pcall(chunk)
         assert.is_false(ok)
         assert.matches("模块名冲突", tostring(err))
+        os.remove(plat_dir .. "/src/lualib/rpc.lua")
+
+        write(app_dir .. "/src/lualib/error_code.lua", "return {}")
+        local ok_flat, err_flat = pcall(chunk)
+        assert.is_false(ok_flat)
+        assert.matches("模块名冲突", tostring(err_flat))
     end)
 
-    it("默认按 layer_roots 构建三层监控，去前导 ./ 并按 base_root 判定短名层", function()
+    it("默认从 etc.cfg.runtime 读取 layer_roots 与 base_root 构建三层监控", function()
         local base_dir = extra_root .. "/base"
         local plat_dir = extra_root .. "/platform"
         local app_dir = extra_root .. "/app"
         write(base_dir .. "/src/lualib/base/rpc.lua", "return {}")
         write(plat_dir .. "/src/lualib/platform/helper.lua", "return {}")
         write(app_dir .. "/src/lualib/local_mod.lua", "return {}")
-        local saved_getenv = package.loaded.skynet.getenv
-        finally(function() package.loaded.skynet.getenv = saved_getenv end)
-        package.loaded.skynet.getenv = function(key)
-            if key == "base_root" then return base_dir .. "/" end
-            if key == "layer_roots" then return app_dir .. "/;" .. plat_dir .. "/;" .. base_dir .. "/" end
-            return nil
-        end
+        local saved_cfg = package.loaded["etc.cfg"]
+        finally(function() package.loaded["etc.cfg"] = saved_cfg end)
+        package.loaded["etc.cfg"] = {
+            runtime = {
+                base_root = base_dir .. "/",
+                layer_roots = app_dir .. "/;" .. plat_dir .. "/;" .. base_dir .. "/",
+            },
+        }
         local HotfixWatch = require("helper.hotfix_watch")
         local three_watch = HotfixWatch:new(node)
         assert.same({

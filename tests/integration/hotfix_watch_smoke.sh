@@ -44,7 +44,7 @@ wait_file() {
     done
 }
 
-mkdir -p "$base" "$project/etc" "$project/src/lualib" "$project/src/service/watch_worker" \
+mkdir -p "$base" "$project/etc/cfg" "$project/src/lualib" "$project/src/service/watch_worker" \
     "$temp_dir/ctrl-main" "$temp_dir/ctrl-peer"
 cp -R "$base_dir/src" "$base/src"
 for entry in 3rd luaclib bin etc deploy; do
@@ -92,14 +92,15 @@ end
 return Worker
 EOF
 
+cat >"$project/etc/cfg/common.lua" <<'EOF'
+return require("config.loader").defaults()
+EOF
+
+cat >"$project/etc/cfg/init.lua" <<'EOF'
+return require("config.loader").load()
+EOF
+
 cat >"$project/src/main.lua" <<'EOF'
-package.loaded["etc.cfg"] = {
-    runtime = {
-        control_dir = os.getenv("NODE_CONTROL_DIR") or "/tmp",
-        debug_console_port = tonumber(os.getenv("SKYNET_DEBUG_CONSOLE_PORT") or ""),
-        base_root = "../skynet_base/",
-    },
-}
 local node = require("node")
 
 node.init(function(instance)

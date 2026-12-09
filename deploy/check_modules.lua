@@ -90,67 +90,31 @@ local function scan_flat_dir(dir, owners)
     end
 end
 
-local cli_args = { ... }
-local config_file = nil
-local base_src_override = nil
-local flat_dirs = {}
-local explicit_roots = {}
-local index = 1
-while index <= #cli_args do
-    local token = cli_args[index]
-    if token == "--config" then
-        config_file = assert(cli_args[index + 1], "--config 缺少配置文件路径")
-        index = index + 2
-    elseif token == "--base-src" then
-        base_src_override = assert(cli_args[index + 1], "--base-src 缺少底座源码路径")
-        index = index + 2
-    elseif token == "--flat" then
-        flat_dirs[#flat_dirs + 1] = assert(cli_args[index + 1], "--flat 缺少目录路径")
-        index = index + 2
-    else
-        explicit_roots[#explicit_roots + 1] = token
-        index = index + 1
+assert(select("#", ...) == 0, "check_modules.lua 不接受命令行参数，请在含 etc/config 的节点目录运行")
+assert(lfs.symlinkattributes("etc/config", "mode") == "file", "缺少节点配置文件: etc/config")
+
+local env = export_path.load("etc/config")
+local base_norm = normalize_dir(env.base_root or base_dir)
+local layers = {}
+for entry in (env.layer_roots or ""):gmatch("[^;]+") do
+    local src = layer_src(entry)
+    if lfs.symlinkattributes(src, "mode") == "directory" then
+        layers[#layers + 1] = { path = src, is_base = (normalize_dir(entry) == base_norm) }
     end
 end
 
-local layers = {}
-if #explicit_roots > 0 then
-    local base_src_norm = normalize_dir(base_src_override or layer_src(base_dir))
-    for _, root in ipairs(explicit_roots) do
-        layers[#layers + 1] = { path = root, is_base = (normalize_dir(root) == base_src_norm) }
-    end
-else
-    local cfg_path = config_file or (lfs.symlinkattributes("etc/config", "mode") == "file" and "etc/config" or nil)
-    if cfg_path then
-        local env = export_path.load(cfg_path)
-        local base_norm = normalize_dir(env.base_root or base_dir)
-        for entry in (env.layer_roots or ""):gmatch("[^;]+") do
-            local src = layer_src(entry)
-            if lfs.symlinkattributes(src, "mode") == "directory" then
-                layers[#layers + 1] = { path = src, is_base = (normalize_dir(entry) == base_norm) }
+local flat_dirs = {}
+if type(env.extra_lua_path) == "string" and env.extra_lua_path ~= "" then
+    local seen_flat = {}
+    for pattern in env.extra_lua_path:gmatch("[^;]+") do
+        local dir = pattern:match("^(.+)/%?%.lua$")
+        if dir then
+            local norm = normalize_dir(dir)
+            if not seen_flat[norm] then
+                seen_flat[norm] = true
+                flat_dirs[#flat_dirs + 1] = dir
             end
         end
-        if type(env.extra_lua_path) == "string" and env.extra_lua_path ~= "" then
-            local seen_flat = {}
-            for _, dir in ipairs(flat_dirs) do
-                seen_flat[normalize_dir(dir)] = true
-            end
-            for pattern in env.extra_lua_path:gmatch("[^;]+") do
-                local dir = pattern:match("^(.+)/%?%.lua$")
-                if dir then
-                    local norm = normalize_dir(dir)
-                    if not seen_flat[norm] then
-                        seen_flat[norm] = true
-                        flat_dirs[#flat_dirs + 1] = dir
-                    end
-                end
-            end
-        end
-    else
-        layers = {
-            { path = "src",               is_base = false },
-            { path = layer_src(base_dir), is_base = true },
-        }
     end
 end
 

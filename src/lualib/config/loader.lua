@@ -5,6 +5,7 @@ local Loader = {}
 ---@field debug_console_port integer? 调试控制台端口（可选）
 ---@field base_root string 底座根目录
 ---@field skynet_root string Skynet 根目录
+---@field layer_roots string? 规范化后的多层根目录列表（分号分隔）
 
 ---@class server.DatabaseConfig
 ---@field host string
@@ -151,6 +152,7 @@ function Loader.defaults()
             control_dir = "/tmp",
             base_root = skynet.getenv("base_root"),
             skynet_root = skynet.getenv("skynet_root"),
+            layer_roots = skynet.getenv("layer_roots"),
         },
     }
 end

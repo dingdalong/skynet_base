@@ -18,6 +18,8 @@ LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 ANCHOR_RE = re.compile(r'<a\s+id="([^"]+)"\s*>')
 SOCKET_BIND_RE = re.compile(r"\bsocket\.bind\b")
+GETENV_RE = re.compile(r"\b(?:os|skynet)\.getenv\b")
+GETENV_ALLOWED_FILES = {"src/lualib/config/loader.lua"}
 REQUIRE_RE = re.compile(r"""(?:require|package\.loaded)\s*(?:\(\s*|\[\s*)["']([^"']+)["']""")
 LUAOPEN_RE = re.compile(r"\bluaopen_([A-Za-z0-9_]+)\b")
 SO_TARGET_RE = re.compile(r"luaclib/([A-Za-z0-9_]+)\.so")
@@ -268,6 +270,11 @@ def check_purity_and_redlines(errors: list[str]) -> tuple[int, int]:
                         f"禁止在 Skynet 服务或测试工具中对管道使用 socket.bind (SB-004): "
                         f"{rel}:{lineno}: {line.strip()}"
                     )
+                if rel.startswith("src/") and rel not in GETENV_ALLOWED_FILES and GETENV_RE.search(code_line):
+                    errors.append(
+                        f"禁止在 config/loader.lua 之外的底座源码直接调用 os.getenv / skynet.getenv: "
+                        f"{rel}:{lineno}: {line.strip()}"
+                    )
                 for target in REQUIRE_RE.findall(code_line):
                     t_lower = target.lower()
                     if any(tok in t_lower for tok in FORBIDDEN_STRUCTURAL_TOKENS) or any(
@@ -346,7 +353,7 @@ def main() -> int:
         f"skynet-base 自检通过：{len(topic_docs)} 份主题手册均已接入 README 与 Skill，"
         f"覆盖 {len(lua_files)} 个 Lua 模块、{len(native_files)} 个 C 模块、{len(testkit_files)} 个测试工具，"
         f"{lesson_count} 条 SB-* 经验有效，扫描 {scanned_files} 个文件（{scanned_lua} 个运行期 Lua）"
-        f"纯净度与 socket.bind 红线全部通过。"
+        f"纯净度、getenv 与 socket.bind 红线全部通过。"
     )
     return 0
 

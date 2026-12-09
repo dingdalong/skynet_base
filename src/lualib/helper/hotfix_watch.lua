@@ -50,12 +50,11 @@ end
 
 ---@return helper.HotfixRoot[]
 local function default_roots()
-    local config = package.loaded["etc.cfg"]
-    local raw_base = (skynet.getenv and skynet.getenv("base_root"))
-        or (config and config.runtime and config.runtime.base_root)
-        or "./"
+    local config = require("etc.cfg")
+    local runtime = type(config) == "table" and config.runtime or {}
+    local raw_base = runtime.base_root or "./"
     local base_norm = normalize_root(raw_base)
-    local raw_layers = skynet.getenv and skynet.getenv("layer_roots")
+    local raw_layers = runtime.layer_roots
     if type(raw_layers) == "string" and raw_layers ~= "" then
         local roots = {}
         for entry in raw_layers:gmatch("[^;]+") do
