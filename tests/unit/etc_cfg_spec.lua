@@ -198,8 +198,13 @@ describe("config.loader", function()
 
         local db = loader.mongo_database("game_db", "database.custom")
         assert.are.equal("game_db", db.name)
+        assert.are.equal(27017, db.port)
         assert.are.equal("database.custom", db.service)
+        local custom_port_db = loader.mongo_database("game_db", nil, 27018)
+        assert.are.equal(27018, custom_port_db.port)
+        assert.are.equal("database.base", custom_port_db.service)
         assert.error_matches(function() loader.mongo_database("") end, "database.name")
+        assert.error_matches(function() loader.mongo_database("game_db", nil, 0) end, "database.port")
 
         assert_build_error(function(common) common.cluster.auth = nil end, "cluster.auth")
         assert_build_error(function(common) common.cluster.auth = "invalid" end, "cluster.auth")

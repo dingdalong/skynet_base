@@ -25,7 +25,7 @@ local Loader = {}
 ---@field peers table<string, string>?
 ---@field exposed table<string, server.ClusterExposedRule>?
 
----@class server.TemplateConfig
+---@class server.BaseConfig
 ---@field runtime server.RuntimeConfig
 ---@field worker_thread integer
 ---@field database server.DatabaseConfig?
@@ -155,9 +155,9 @@ function Loader.defaults()
     }
 end
 
----读取模板级环境变量覆盖。
+---读取底座级环境变量覆盖。
 ---@return table
-function Loader.template_env()
+function Loader.base_env()
     local env = {}
     local control_dir = Loader.env("NODE_CONTROL_DIR")
     local debug_port = Loader.env_number("SKYNET_DEBUG_CONSOLE_PORT")
@@ -170,15 +170,19 @@ function Loader.template_env()
     return env
 end
 
----构造 MongoDB 默认连接配置（由调用方指定数据库名）。
+---构造 MongoDB 默认连接配置（由调用方指定数据库名，默认标准端口 27017）。
 ---@param database_name string
 ---@param service_name string?
+---@param port integer?
 ---@return server.DatabaseConfig
-function Loader.mongo_database(database_name, service_name)
+function Loader.mongo_database(database_name, service_name, port)
     Loader.string_field(database_name, "database.name")
+    if port ~= nil then
+        Loader.integer_field(port, "database.port", 1, 65535)
+    end
     return {
         host = "127.0.0.1",
-        port = 18083,
+        port = port or 27017,
         name = database_name,
         authdb = "admin",
         username = "root",
@@ -200,7 +204,7 @@ local function read_secret_file(path, field)
     return trimmed
 end
 
----读取平台数据库环境变量覆盖。
+---读取 MongoDB 环境变量覆盖。
 ---@return table?
 function Loader.mongo_database_env()
     local host = Loader.env("MONGO_HOST")
@@ -270,8 +274,8 @@ local function validate_cluster(cluster)
     end
 end
 
----@param config server.TemplateConfig
-local function validate_template(config)
+---@param config server.BaseConfig
+local function validate_base(config)
     Loader.integer_field(config.worker_thread, "worker_thread", 1, 32)
     if config.database ~= nil then
         local database = Loader.table_field(config.database, "database")
@@ -345,7 +349,7 @@ function Loader.build(common, override, schema, env)
         schema.normalize(config)
     end
 
-    validate_template(config)
+    validate_base(config)
 
     if type(schema) == "function" then
         schema(config, Loader)
@@ -360,7 +364,7 @@ end
 function Loader.load(schema)
     local common = require("etc.cfg.common")
     local override = load_override(Loader.env("SKYNET_CFG_OVERRIDE"))
-    local env = Loader.template_env()
+    local env = Loader.base_env()
     if type(schema) == "table" and schema.env then
         merge(env, schema.env(Loader))
     end

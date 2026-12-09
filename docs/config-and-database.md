@@ -17,7 +17,7 @@
 
 每个独立节点在 `etc/cfg/` 下维护 3 个文件（如存在中间定制层，可由中间层包装 `config.loader` 并统一作为 `etc/cfg/init.lua` 入口）：
 
-1. `etc/cfg/common.lua`：基于 `loader.defaults()` 组装默认配置，按需合入 `loader.mongo_database(database_name, service_name?)` 与 `cluster` 配置段（`cluster.auth` 为必填项，见 [集群通信与网络层](network.md)）。
+1. `etc/cfg/common.lua`：基于 `loader.defaults()` 组装默认配置，按需合入 `loader.mongo_database(database_name, service_name?, port?)`（默认端口 `27017`）与 `cluster` 配置段（`cluster.auth` 为必填项，见 [集群通信与网络层](network.md)）。
 2. `etc/cfg/schema.lua`：提供 `env(loader)`、`normalize(config)`（可选）和 `validate(config, loader)`，只负责声明和校验**本项目自有配置段**。
 3. `etc/cfg/init.lua`：一行 `return require("config.loader").load(require("etc.cfg.schema"))`。
 

@@ -1,11 +1,12 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
-REPOSITORY := $(abspath ../..)
+REPOSITORY ?= $(abspath ../..)
 BASE_DIR ?= $(abspath ../skynet_base)
 DOCKER_BUILD ?= sh $(BASE_DIR)/deploy/docker-build.sh
 DEV_RUN := docker run --rm --init
 PROJECT_NAME ?= $(notdir $(CURDIR))
+DOCKERFILE ?= server/$(PROJECT_NAME)/Dockerfile
 DEV_IMAGE ?= skynet-$(PROJECT_NAME)-dev:local
 DEV_IMAGE_DEPS ?= base-build-image base-dev-image
 TEST_DEV_IMAGE_DEP ?= dev-image
@@ -25,7 +26,7 @@ base-dev-image:
 	@$(MAKE) -C "$(BASE_DIR)" dev-image
 
 dev-image: $(DEV_IMAGE_DEPS)
-	@cd "$(REPOSITORY)" && $(DOCKER_BUILD) --load -f "server/$(PROJECT_NAME)/Dockerfile" --target dev -t "$(DEV_IMAGE)" .
+	@cd "$(REPOSITORY)" && $(DOCKER_BUILD) --load -f "$(DOCKERFILE)" --target dev -t "$(DEV_IMAGE)" .
 
 test: $(TEST_DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh -eu -c ' \

@@ -17,7 +17,5 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Base SDK purity, docs and lessons check
-        run: python3 .agents/skills/skynet-base/scripts/check_base_sdk.py
-      - name: Build standalone images and run test, integration and format checks
-        run: make images dev-image formatter-image test test-integration check-format
+      - name: Run full skynet-base verification gate
+        run: make check

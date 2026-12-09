@@ -77,7 +77,7 @@ make formatter-image  # 构建格式化镜像
 | `deploy/check-submodules.sh` | 校验 `3rd/*` 子模块源码齐全 |
 | `../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua` | 校验业务层、中间层与底座之间无同名 Lua 模块冲突 |
 | `sh ../skynet_base/deploy/stamp-version.sh VERSION` | 校验 `VERSION` 为 `X.Y.Z` 并追加镜像内容 12 位摘要 |
-| `deploy/console.sh <status|shutdown> [port]` | 连接本地 `debug_console` 查询节点状态或触发关服 |
+| `deploy/console.sh <status|stop> [port]` | 连接本地 `debug_console` 查询节点状态或触发关服 |
 | `tools/format_sources.lua` / `tools/check_format.sh` | 支持 `--root <dir>` 对指定仓库根目录格式化与检查换行/尾空白 |
 
 ---
@@ -85,17 +85,18 @@ make formatter-image  # 构建格式化镜像
 ## 五、自检、测试与高频排障
 
 ```bash
+make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟与格式检查，与 CI 一致）
 make test                                                          # 底座离线 Busted 单元测试
-make test-integration                                              # 底座 5 项 Skynet 真实进程集成冒烟
+make test-integration                                              # 底座 6 项 Skynet 真实进程集成冒烟
 make check-format                                                  # 检查底座格式与换行规范
-python3 .agents/skills/skynet-base/scripts/check_base_sdk.py       # 底座文档覆盖、SB-* 经验与纯净度门禁
+make check-sdk                                                     # 底座文档覆盖、SB-* 经验与纯净度门禁
 ```
 
 | 现象 / 报错 | 常见原因与处理 |
 | --- | --- |
 | `缺少子模块源码：3rd/...` | 在仓库根目录执行 `git submodule update --init --recursive` |
 | `模块名冲突 module=...` | 项目 `src` 与底座（或中间层）存在同名 Lua 模块，重命名业务模块或直接复用底座模块 |
-| `缺少有效的服务器配置 cluster.auth` | `cluster.auth` 为必填项，显式配置 `"none"` 或 `"allowlist"` |
+| `服务器配置 cluster.auth 必须是 none 或 allowlist` | `cluster.auth` 为必填项，显式配置 `"none"` 或 `"allowlist"` |
 | `cluster.auth 为 none 时禁止配置 cluster.exposed` | 免鉴权模式不读取白名单，删除 `cluster.exposed` 或改用 `"allowlist"` |
 | `stamp-version.sh` 失败 | `VERSION` 不是纯 `主.次.修订` 三段式数字 |
 | `热更新不能新增/删除字段` / `不能修改数据字段` | 改动超出不停服热修范围，须重建镜像重启生效 |

@@ -44,11 +44,10 @@ metadata:
 1. 补齐对应 Busted 单测（必要时补 Skynet 进程集成冒烟）；
 2. **同步更新对应 `docs/*.md`**（增删主题文档时同步更新 `README.md` 与本 `SKILL.md` 的导航表）；
 3. 若沉淀纯 Skynet / Lua 运行时踩坑，按 `SB-NNN` 记入 [LESSONS.md](../../../LESSONS.md) 并递增顶部「下一编号」；
-4. 运行以下全部门禁直到通过：
+4. 运行以下底座完整门禁直到通过：
 
 ```bash
-python3 .agents/skills/skynet-base/scripts/check_base_sdk.py
-make images dev-image formatter-image test test-integration check-format
+make check
 ```
 
 ## 5. Submodule 跨项目协作纪律
@@ -57,4 +56,3 @@ make images dev-image formatter-image test test-integration check-format
 
 - 严禁为单个业务项目在 `skynet_base` 开设定制分支；业务仓与底座仓均保持默认 **SHA-1** 对象格式。
 - 就地修改底座前先 `git switch main` 避开 detached HEAD；遵循「本地联调验证 → 推送 `skynet_base` `main` 确认 CI 绿 → 打新 tag → 业务仓切到该 tag」顺序。
-- 未经用户明确指令，Agent 只修改工作区并跑验证，不替用户提交、打 tag 或推送。

@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 
-template_dir=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd)
+base_dir=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd)
 temp_dir=$(mktemp -d)
 project="$temp_dir/server/project"
-template="$temp_dir/server/skynet_base"
+base="$temp_dir/server/skynet_base"
 node_pid=
 peer_pid=
 node_log="$temp_dir/node.log"
@@ -44,11 +44,11 @@ wait_file() {
     done
 }
 
-mkdir -p "$template" "$project/etc" "$project/src/lualib" "$project/src/service/watch_worker" \
+mkdir -p "$base" "$project/etc" "$project/src/lualib" "$project/src/service/watch_worker" \
     "$temp_dir/ctrl-main" "$temp_dir/ctrl-peer"
-cp -R "$template_dir/src" "$template/src"
+cp -R "$base_dir/src" "$base/src"
 for entry in 3rd luaclib bin etc deploy; do
-    ln -s "$template_dir/$entry" "$template/$entry"
+    ln -s "$base_dir/$entry" "$base/$entry"
 done
 
 cat >"$project/etc/config" <<'EOF'
@@ -136,9 +136,9 @@ wait_file "$node_pid" "$temp_dir/ctrl-main/skynet-ready"
 wait_file "$peer_pid" "$temp_dir/ctrl-peer/skynet-ready"
 
 output=$(
-    cd "$template_dir"
+    cd "$base_dir"
     HOTFIX_WATCH_PROJECT_ROOT="$project" \
-    HOTFIX_WATCH_BASE_ROOT="$template" \
+    HOTFIX_WATCH_BASE_ROOT="$base" \
     HOTFIX_WATCH_CONTROL_DIR="$temp_dir/ctrl-main" \
     HOTFIX_WATCH_LOG="$node_log" \
     HOTFIX_WATCH_CONTROL_PORT="$port" \
@@ -165,7 +165,7 @@ kill -0 "$peer_pid" 2>/dev/null || {
     printf '%s\n' "停止主节点误影响了独立控制目录的伴随节点" >&2
     exit 1
 }
-"$template_dir/deploy/console.sh" status "$peer_port" >/dev/null
+"$base_dir/deploy/console.sh" status "$peer_port" >/dev/null
 
 touch "$temp_dir/ctrl-peer/skynet-stop"
 peer_status=0

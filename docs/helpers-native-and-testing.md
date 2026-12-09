@@ -33,9 +33,10 @@
 
 ## 二、测试脚手架与 `project.mk` 接入
 
-- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标；可用覆写变量为 `PROJECT_NAME`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
+- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标；可用覆写变量为 `REPOSITORY`、`BASE_DIR`、`PROJECT_NAME`、`DOCKERFILE`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
 - **模块隔离打桩**：离线单元测试统一用 `testkit.modules` 的 `Scope.new(overrides)`（值为 `false` 表示清空缓存强制重载被测模块），并在 `after_each` 或 `finally` 调用 `scope:restore()`，避免测试间互相污染 `package.loaded`。
 - **底座自身验证命令**：
+  - `make check`：一键执行底座完整门禁（纯净度与文档检查、镜像构建、单测、6 项集成冒烟与格式检查，与 CI 一致）。
   - `make test`：跑全部底座离线 Busted 单测。
-  - `make test-integration`：跑 5 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期与关服）。
+  - `make test-integration`：跑 6 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期、关服与跨节点 `cluster.auth`）。
   - `make check-format`：校验底座源码与配置格式。

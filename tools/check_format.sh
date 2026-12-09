@@ -5,6 +5,7 @@ tools_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 scan_root=$(CDPATH= cd -P "$tools_dir/.." && pwd)
 git_root=""
 extra_dirs=()
+exclude_dirs=()
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -22,6 +23,11 @@ while [ $# -gt 0 ]; do
 			shift
 			[ $# -gt 0 ] || { printf '%s\n' "缺少 --extra-dir 参数" >&2; exit 2; }
 			extra_dirs+=("$(CDPATH= cd -P "$1" && pwd)")
+			;;
+		--exclude-dir)
+			shift
+			[ $# -gt 0 ] || { printf '%s\n' "缺少 --exclude-dir 参数" >&2; exit 2; }
+			exclude_dirs+=("$(CDPATH= cd -P "$1" && pwd)")
 			;;
 		*)
 			printf '未知参数: %s\n' "$1" >&2
@@ -86,6 +92,13 @@ check_file() {
 	esac
 }
 
+exclude_expr=()
+if [ "${#exclude_dirs[@]}" -gt 0 ]; then
+	for exclude_dir in "${exclude_dirs[@]}"; do
+		exclude_expr+=(-o -path "$exclude_dir")
+	done
+fi
+
 while IFS= read -r file; do
 	check_file "$file"
 done <<EOF
@@ -94,11 +107,13 @@ $(find "$scan_root" \
 		-o -name 3rd -o -name luaclib -o -name bin \
 		-o -name cservice -o -name logs \
 		-o -name work_dir \
-		-o -name build -o -name coverage \) -prune -o \
+		-o -name build -o -name coverage \
+		${exclude_expr[@]+"${exclude_expr[@]}"} \) -prune -o \
 	-type f ! -name '._*' \( -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.json' \
-		-o -name '*.md' -o -name '*.config' -o -name 'makefile' \
-		-o -name 'Makefile' -o -name '*.mk' -o -name 'Dockerfile' -o -name 'Dockerfile.dockerignore' \
-		-o -name '.editorconfig' -o -name '.gitignore' \) -print | sort)
+		-o -name '*.md' -o -name '*.config' -o -name '*.path' -o -name '*.yml' -o -name '*.yaml' \
+		-o -name '*.py' -o -name 'makefile' -o -name 'Makefile' -o -name '*.mk' \
+		-o -name 'Dockerfile' -o -name 'Dockerfile.dockerignore' \
+		-o -name '.editorconfig' -o -name '.gitignore' -o -name '.gitmodules' -o -name 'LICENSE' \) -print | sort)
 EOF
 
 if [ "${#extra_dirs[@]}" -gt 0 ]; then
