@@ -122,6 +122,7 @@ local function drain_and_reap(child, out_fd, err_fd, deadline, out_chunks, err_c
     local out_bytes, err_bytes = 0, 0
     local timed_out, status = false, nil
 
+    local active_child = child
     local guard <close> = setmetatable({}, {
         __close = function()
             if open_out then
@@ -132,8 +133,13 @@ local function drain_and_reap(child, out_fd, err_fd, deadline, out_chunks, err_c
                 pcall(unistd.close, open_err)
                 open_err = nil
             end
-            pcall(child.terminate, child)
-            pcall(child.close, child)
+            if active_child then
+                if active_child.terminate then
+                    pcall(active_child.terminate, active_child)
+                end
+                pcall(active_child.close, active_child)
+                active_child = nil
+            end
         end,
     })
 
@@ -188,17 +194,22 @@ local function drain_and_reap(child, out_fd, err_fd, deadline, out_chunks, err_c
         pcall(unistd.close, open_err)
         open_err = nil
     end
+    active_child = nil
     child:close()
     return status, timed_out
 end
 
+local PIPE_READ_BUDGET_BYTES = 1024 * 1024
+
 local function drain_nonblocking_fd(fd, chunks, bytes, max_bytes)
-    while fd do
+    local read_bytes = 0
+    while fd and read_bytes < PIPE_READ_BUDGET_BYTES do
         local chunk, _, code = unistd.read(fd, 65536)
         if chunk == "" then
             pcall(unistd.close, fd)
             return nil, bytes
         elseif chunk then
+            read_bytes = read_bytes + #chunk
             bytes = append_bounded(chunks, bytes, max_bytes, chunk)
         elseif code == errno.EAGAIN or code == errno.EWOULDBLOCK then
             return fd, bytes
@@ -207,7 +218,7 @@ local function drain_nonblocking_fd(fd, chunks, bytes, max_bytes)
             return nil, bytes
         end
     end
-    return nil, bytes
+    return fd, bytes
 end
 
 local function run_in_skynet(child, skynet, timeout_ms, max_bytes)
@@ -219,6 +230,7 @@ local function run_in_skynet(child, skynet, timeout_ms, max_bytes)
     if open_out then M.set_nonblocking(open_out) end
     if open_err then M.set_nonblocking(open_err) end
 
+    local active_child = child
     local guard <close> = setmetatable({}, {
         __close = function()
             if open_out then
@@ -229,7 +241,13 @@ local function run_in_skynet(child, skynet, timeout_ms, max_bytes)
                 pcall(unistd.close, open_err)
                 open_err = nil
             end
-            pcall(child.close, child)
+            if active_child then
+                if active_child.terminate then
+                    pcall(active_child.terminate, active_child)
+                end
+                pcall(active_child.close, active_child)
+                active_child = nil
+            end
         end,
     })
 
@@ -250,7 +268,9 @@ local function run_in_skynet(child, skynet, timeout_ms, max_bytes)
     end
     local timed_out = status == nil
     if timed_out then
-        child:terminate()
+        if child.terminate then
+            child:terminate()
+        end
         local reap_deadline = skynet.now() + 50
         while status == nil and skynet.now() < reap_deadline do
             open_out, out_bytes = drain_nonblocking_fd(open_out, out_chunks, out_bytes, max_bytes)
@@ -275,13 +295,14 @@ local function run_in_skynet(child, skynet, timeout_ms, max_bytes)
         pcall(unistd.close, open_err)
         open_err = nil
     end
+    active_child = nil
     child:close()
     local stdout = table.concat(out_chunks)
     local stderr = table.concat(err_chunks)
     if timed_out then
-        return false, stdout, "command timeout (" .. tostring(timeout_ms) .. "ms): " .. stderr, 124
+        return false, stdout, "command timeout (" .. tostring(timeout_ms) .. "ms): " .. stderr, 124, true
     end
-    return status == 0, stdout, stderr, status
+    return status == 0, stdout, stderr, status, false
 end
 
 ---通过 process_launcher 启动子进程，供流式管道与一次性命令共用。
@@ -305,7 +326,7 @@ end
 ---@param binary string
 ---@param args string[]
 ---@param opts table?
----@return boolean ok, string stdout, string stderr, integer exit_code
+---@return boolean ok, string stdout, string stderr, integer exit_code, boolean timed_out
 function M.exec_binary(binary, args, opts)
     opts = opts or {}
     local child = M.spawn(binary, args, opts)
@@ -329,9 +350,9 @@ function M.exec_binary(binary, args, opts)
     local stdout = table.concat(out_chunks)
     local stderr = table.concat(err_chunks)
     if timed_out then
-        return false, stdout, "command timeout (" .. tostring(timeout_ms) .. "ms): " .. stderr, 124
+        return false, stdout, "command timeout (" .. tostring(timeout_ms) .. "ms): " .. stderr, 124, true
     end
-    return status == 0, stdout, stderr, status
+    return status == 0, stdout, stderr, status, false
 end
 
 ---消费流式子进程残留输出、回收进程并拼合 stderr。

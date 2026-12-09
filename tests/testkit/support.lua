@@ -100,48 +100,21 @@ function M.control(config, command, timeout_ticks, skip_center)
             return true
         end, "应用中心应先排空应用并关闭", 2000)
     end
-    local native = require("agent_process")
+    local process_runner = require("helper.process_runner")
     local template_root = skynet.getenv("template_root")
-    local handle = native.spawn(template_root .. "bin/process_launcher", ".",
-        { "/bin/sh", template_root .. "deploy/console.sh", command, tostring(config.control_port) },
-        { "PATH=/usr/bin:/bin", "LC_ALL=C" })
-    local output, readers, ids = {}, 0, {}
-    local function attach(fd)
-        if not fd then return end
-        local id = socket.bind(fd)
-        ids[#ids + 1] = id
-        readers = readers + 1
-        skynet.fork(function()
-            local ok, failure = pcall(function()
-                while true do
-                    local chunk = socket.read(id)
-                    if not chunk then break end
-                    output[#output + 1] = chunk
-                end
-            end)
-            if not ok then output[#output + 1] = tostring(failure) end
-            socket.close(id)
-            readers = readers - 1
-        end)
-    end
-    local ok, failure = xpcall(function()
-        local stdout, stderr = handle:fds()
-        attach(stdout)
-        attach(stderr)
-        local code = M.until_true(function()
-            local value = handle:poll()
-            if value ~= nil then return { value } end
-        end, "控制脚本执行超时: " .. command, timeout_ticks or 1500)[1]
-        M.until_true(function() return readers == 0 end, "控制脚本输出未关闭", 100)
-        M.equal(code, 0, "控制脚本失败:\n" .. table.concat(output))
-    end, debug.traceback)
-    if not ok then handle:terminate() end
-    for _, id in ipairs(ids) do
-        if not socket.invalid(id) then socket.shutdown(id) end
-    end
-    handle:close()
-    assert(ok, failure)
-    return table.concat(output)
+    local ok, stdout, stderr, code, timed_out = process_runner.exec_binary("/bin/sh",
+        { template_root .. "deploy/console.sh", command, tostring(config.control_port) }, {
+            skynet = skynet,
+            launcher = template_root .. "bin/process_launcher",
+            cwd = ".",
+            env = { PATH = "/usr/bin:/bin", LC_ALL = "C" },
+            timeout_ms = (timeout_ticks or 1500) * 10,
+        })
+    local output = stdout .. stderr
+    assert(not timed_out, "控制脚本执行超时: " .. command)
+    M.equal(code, 0, "控制脚本失败:\n" .. output)
+    assert(ok, "控制脚本失败:\n" .. output)
+    return output
 end
 
 return M

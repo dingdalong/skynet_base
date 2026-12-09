@@ -8,7 +8,6 @@ M.derive = raw.derive
 M.sha256 = raw.sha256
 M.hex_encode = client_crypt.hexencode
 M.hex_decode = client_crypt.hexdecode
-M.base64_encode = client_crypt.base64encode
 
 ---@param data string
 ---@return string
@@ -31,13 +30,6 @@ function M.equals(left, right)
         return false
     end
     return raw.equals(left, right)
-end
-
----@param text string
----@return string
-function M.base64_decode(text)
-    assert(type(text) == "string", "base64 输入必须是字符串")
-    return client_crypt.base64decode((text:gsub("%s+", "")))
 end
 
 return M

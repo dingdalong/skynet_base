@@ -6,7 +6,7 @@
 
 | 场景 | 用什么 | 源码（以源码为准） |
 | --- | --- | --- |
-| CSPRNG 随机数、SHA-256、scrypt、Hex/Base64、常量比对 | `require("helper.crypto")` | [crypto.lua](../src/lualib/helper/crypto.lua) |
+| CSPRNG 随机数、SHA-256、scrypt、Hex、常量比对 | `require("helper.crypto")` | [crypto.lua](../src/lualib/helper/crypto.lua) |
 | 确定性 32 位 FNV-1a 哈希 | `require("helper.hash").fnv1a32` | [hash.lua](../src/lualib/helper/hash.lua) |
 | 加载、共享与编解码 Protobuf | `require("helper.protobuf")` | [protobuf.lua](../src/lualib/helper/protobuf.lua) |
 | 多实例工作服务轮询 / 按键一致性路由 | `require("helper.service_pool")` | [service_pool.lua](../src/lualib/helper/service_pool.lua) |
