@@ -85,7 +85,8 @@ describe("k8s.kubectl 与 k8s.crane", function()
         local hash = names.app_hash("abc")
         assert.are.equal("ba7816bf8f01", hash)
         assert.are.equal("app-" .. hash, names.app_name("abc"))
-        assert.are.equal("app-" .. hash .. "-runtime", names.secret_name("abc"))
+        assert.are.equal("app-" .. hash .. "-env-0123456789", names.env_secret_name("abc", "0123456789"))
+        assert.has_error(function() names.env_secret_name("abc", "INVALID") end)
         assert.are.equal("vol-" .. hash, names.pvc_name("abc"))
         assert.are.equal("sb-" .. hash .. "-workspace", names.sandbox_policy_name("abc", "workspace"))
         assert.are.equal("sb-" .. hash .. "-11223344-fedcba", names.sandbox_pod_name("abc", "112233445566", "fedcba"))
@@ -121,19 +122,33 @@ describe("k8s.kubectl 与 k8s.crane", function()
         assert.is_truthy(temp_file)
         assert.is_nil(lfs.attributes(temp_file))
 
-        -- create 与 replace 同样以 0600 临时文件传递清单并在退出后删除
-        for _, op in ipairs({ "create", "replace" }) do
-            local ok_op, out_op, err_op, code_op = kubectl[op]("demo-apps", '{"kind":"Secret"}', { bin = fake_bin })
-            assert.is_true(ok_op, err_op)
-            assert.are.equal(0, code_op)
-            assert.matches("^600\n", out_op)
-            assert.matches('{"kind":"Secret"}', out_op, 1, true)
-            local op_log = assert(io.open(args_log, "rb")):read("a")
-            assert.matches("^" .. op .. "\n%-n\ndemo%-apps\n%-f\n", op_log)
-            local op_tmp = op_log:match("\n%-f\n([^\n]+)")
-            assert.is_truthy(op_tmp)
-            assert.is_nil(lfs.attributes(op_tmp))
-        end
+        -- create 同样以 0600 临时文件传递清单并在退出后删除
+        local ok_op, out_op, err_op, code_op = kubectl.create("demo-apps", '{"kind":"Secret"}', { bin = fake_bin })
+        assert.is_true(ok_op, err_op)
+        assert.are.equal(0, code_op)
+        assert.matches("^600\n", out_op)
+        assert.matches('{"kind":"Secret"}', out_op, 1, true)
+        local op_log = assert(io.open(args_log, "rb")):read("a")
+        assert.matches("^create\n%-n\ndemo%-apps\n%-f\n", op_log)
+        local op_tmp = op_log:match("\n%-f\n([^\n]+)")
+        assert.is_truthy(op_tmp)
+        assert.is_nil(lfs.attributes(op_tmp))
+
+        -- delete 支持 wait=true 与 timeout 参数
+        local fake_del = root .. "/fake-kubectl-del"
+        write_executable(fake_del, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. args_log .. "\n")
+        local ok_del, err_del = kubectl.delete("demo-apps", "deployment,service,secret,networkpolicy,pvc", nil, {
+            bin = fake_del,
+            selector = "skynet.io/app-hash=" .. names.app_hash("abc"),
+            wait = true,
+            timeout = "90s",
+        })
+        assert.is_true(ok_del, err_del)
+        local del_log = assert(io.open(args_log, "rb")):read("a")
+        assert.matches("delete\ndeployment,service,secret,networkpolicy,pvc\n", del_log, 1, true)
+        assert.matches("--ignore-not-found=true", del_log, 1, true)
+        assert.matches("--wait=true", del_log, 1, true)
+        assert.matches("--timeout=90s", del_log, 1, true)
     end)
 
     it("kubectl.run 超时能主动终止子进程并返回退出码 124", function()

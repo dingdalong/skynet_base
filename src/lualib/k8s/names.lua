@@ -16,9 +16,12 @@ function M.app_name(app_id)
 end
 
 ---@param app_id string
+---@param env_hash string
 ---@return string
-function M.secret_name(app_id)
-    return M.app_name(app_id) .. "-runtime"
+function M.env_secret_name(app_id, env_hash)
+    assert(type(env_hash) == "string" and env_hash:match("^[0-9a-f]+$") and #env_hash >= 8 and #env_hash <= 16,
+        "环境变量哈希无效")
+    return string.format("%s-env-%s", M.app_name(app_id), env_hash)
 end
 
 ---@param app_id string

@@ -57,15 +57,6 @@ function M.create(namespace, manifest_text, opts)
     return run_with_manifest({ "create" }, namespace, manifest_text, opts)
 end
 
----将清单写入 0600 临时文件并执行 kubectl replace（整份覆盖，清除已删键）。
----@param namespace string?
----@param manifest_text string
----@param opts table?
----@return boolean ok, string stdout, string stderr, integer exit_code
-function M.replace(namespace, manifest_text, opts)
-    return run_with_manifest({ "replace" }, namespace, manifest_text, opts)
-end
-
 ---@param namespace string
 ---@param resource string
 ---@param name string?
@@ -115,6 +106,11 @@ function M.delete(namespace, resource, target, opts)
     args[#args + 1] = "--ignore-not-found=true"
     if opts.wait == false then
         args[#args + 1] = "--wait=false"
+    elseif opts.wait == true then
+        args[#args + 1] = "--wait=true"
+    end
+    if opts.timeout ~= nil then
+        args[#args + 1] = "--timeout=" .. tostring(opts.timeout)
     end
     if opts.grace_period ~= nil then
         args[#args + 1] = "--grace-period=" .. tostring(opts.grace_period)

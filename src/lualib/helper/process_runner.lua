@@ -192,56 +192,90 @@ local function drain_and_reap(child, out_fd, err_fd, deadline, out_chunks, err_c
     return status, timed_out
 end
 
-local function run_in_skynet(child, skynet, timeout_ms, max_bytes)
-    local socket = require("skynet.socket")
-    local out_fd, err_fd = child:fds()
-    local out_chunks, err_chunks = {}, {}
-    local readers = 0
-    local function attach(fd, chunks)
-        if not fd or fd < 0 then return end
-        local ok_bind, id = pcall(socket.bind, fd)
-        if not ok_bind or not id then
+local function drain_nonblocking_fd(fd, chunks, bytes, max_bytes)
+    while fd do
+        local chunk, _, code = unistd.read(fd, 65536)
+        if chunk == "" then
             pcall(unistd.close, fd)
-            return
+            return nil, bytes
+        elseif chunk then
+            bytes = append_bounded(chunks, bytes, max_bytes, chunk)
+        elseif code == errno.EAGAIN or code == errno.EWOULDBLOCK then
+            return fd, bytes
+        elseif code ~= errno.EINTR then
+            pcall(unistd.close, fd)
+            return nil, bytes
         end
-        readers = readers + 1
-        skynet.fork(function()
-            local bytes = 0
-            pcall(function()
-                while true do
-                    local data = socket.read(id)
-                    if not data then break end
-                    bytes = append_bounded(chunks, bytes, max_bytes, data)
-                end
-            end)
-            pcall(socket.close, id)
-            pcall(unistd.close, fd)
-            readers = readers - 1
-        end)
     end
-    attach(out_fd, out_chunks)
-    attach(err_fd, err_chunks)
+    return nil, bytes
+end
 
+local function run_in_skynet(child, skynet, timeout_ms, max_bytes)
+    -- 严禁对子进程管道调用 skynet.socket.bind：管道 EOF 会把 SOCKET_TYPE_BIND 改写为
+    -- SOCKET_TYPE_HALFCLOSE_READ，导致 force_close 再次 close(fd) 与 unistd.close 双关误杀并发连接。
+    local out_fd, err_fd = child:fds()
+    local open_out = out_fd and out_fd >= 0 and out_fd or nil
+    local open_err = err_fd and err_fd >= 0 and err_fd or nil
+    if open_out then M.set_nonblocking(open_out) end
+    if open_err then M.set_nonblocking(open_err) end
+
+    local guard <close> = setmetatable({}, {
+        __close = function()
+            if open_out then
+                pcall(unistd.close, open_out)
+                open_out = nil
+            end
+            if open_err then
+                pcall(unistd.close, open_err)
+                open_err = nil
+            end
+            pcall(child.close, child)
+        end,
+    })
+
+    local out_chunks, err_chunks = {}, {}
+    local out_bytes, err_bytes = 0, 0
     local deadline = skynet.now() + math.max(1, math.ceil(timeout_ms / 10))
     local status = child:poll()
-    while status == nil and skynet.now() < deadline do
+    while true do
+        open_out, out_bytes = drain_nonblocking_fd(open_out, out_chunks, out_bytes, max_bytes)
+        open_err, err_bytes = drain_nonblocking_fd(open_err, err_chunks, err_bytes, max_bytes)
+        if status == nil then
+            status = child:poll()
+        end
+        if status ~= nil or skynet.now() >= deadline then
+            break
+        end
         skynet.sleep(1)
-        status = child:poll()
     end
     local timed_out = status == nil
     if timed_out then
         child:terminate()
         local reap_deadline = skynet.now() + 50
         while status == nil and skynet.now() < reap_deadline do
+            open_out, out_bytes = drain_nonblocking_fd(open_out, out_chunks, out_bytes, max_bytes)
+            open_err, err_bytes = drain_nonblocking_fd(open_err, err_chunks, err_bytes, max_bytes)
             skynet.sleep(1)
             status = child:poll()
         end
     end
-    child:close()
     local drain_deadline = skynet.now() + 20
-    while readers > 0 and skynet.now() < drain_deadline do
-        skynet.sleep(1)
+    while (open_out or open_err) and skynet.now() < drain_deadline do
+        open_out, out_bytes = drain_nonblocking_fd(open_out, out_chunks, out_bytes, max_bytes)
+        open_err, err_bytes = drain_nonblocking_fd(open_err, err_chunks, err_bytes, max_bytes)
+        if open_out or open_err then
+            skynet.sleep(1)
+        end
     end
+    if open_out then
+        pcall(unistd.close, open_out)
+        open_out = nil
+    end
+    if open_err then
+        pcall(unistd.close, open_err)
+        open_err = nil
+    end
+    child:close()
     local stdout = table.concat(out_chunks)
     local stderr = table.concat(err_chunks)
     if timed_out then
