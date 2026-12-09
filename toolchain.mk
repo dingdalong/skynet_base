@@ -26,4 +26,4 @@ lfs: | luaclib
 	@$(CC) $(MODULE_FLAGS) 3rd/lfs/src/lfs.c -o luaclib/lfs.so
 
 crypto: | luaclib
-	@$(CC) $(MODULE_FLAGS) -Wextra -Werror native/crypto.c -o luaclib/agent_crypto.so -lcrypto
+	@$(CC) $(MODULE_FLAGS) -Wextra -Werror native/crypto.c -o luaclib/skynet_crypto.so -lcrypto

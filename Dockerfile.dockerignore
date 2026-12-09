@@ -1,6 +1,5 @@
 **
 !server/server_template/**
-!common/enum/**
 **/.git
 **/.git/**
 **/*.o

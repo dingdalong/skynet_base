@@ -1,5 +1,5 @@
 local skynet = require("skynet")
-local error_code = require("error_code")
+local base_error = require("base_error")
 local log = require("log")
 
 local Rpc = {}
@@ -8,7 +8,7 @@ local Rpc = {}
 ---@param address integer|string
 ---@param command string
 ---@param ... any
----@return error_code
+---@return base_error
 ---@return any ...
 local function request(ticks, address, command, ...)
     local function execute(...)
@@ -17,16 +17,16 @@ local function request(ticks, address, command, ...)
             if response then
                 return table.unpack(response, 1, response.n)
             end
-            return error_code.call_fail
+            return base_error.call_fail
         end
-        return ticks and error_code.timeout or error_code.call_fail
+        return ticks and base_error.timeout or base_error.call_fail
     end
     local result = table.pack(pcall(execute, ...))
     if not result[1] then
         log.failure("rpc", string.format("call address=%s command=%s", address, command), result[2])
-        return error_code.call_fail
+        return base_error.call_fail
     end
-    if result[2] ~= error_code.succ then
+    if result[2] ~= base_error.succ then
         log.info("rpc", "call", "address=%s command=%s code=%s", address, command, tostring(result[2]))
     end
     return table.unpack(result, 2, result.n)
@@ -38,7 +38,7 @@ Rpc.call_timeout = request
 ---@param address integer|string
 ---@param command string
 ---@param ... any
----@return error_code
+---@return base_error
 ---@return any ...
 function Rpc.call(address, command, ...)
     return request(300, address, command, ...)
@@ -48,7 +48,7 @@ end
 ---@param address integer|string
 ---@param command string
 ---@param ... any
----@return error_code
+---@return base_error
 ---@return any ...
 function Rpc.call_no_timeout(address, command, ...)
     return request(nil, address, command, ...)
@@ -58,16 +58,16 @@ end
 ---@param address integer|string
 ---@param command string
 ---@param ... any
----@return error_code
+---@return base_error
 function Rpc.send(address, command, ...)
     local ok, result = pcall(skynet.send, address, "lua", command, ...)
     -- Skynet 对失效地址返回 nil、超大消息返回 false，成功的异步 session 为 0。
     if not ok or result ~= 0 then
         log.failure("rpc", string.format("send address=%s command=%s", address, command),
             ok and "消息未被 Skynet 接收" or result)
-        return error_code.call_fail
+        return base_error.call_fail
     end
-    return error_code.succ
+    return base_error.succ
 end
 
 return Rpc

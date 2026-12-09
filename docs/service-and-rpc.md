@@ -9,6 +9,7 @@
 | 启动独立节点、探针文件与逆序关服 | `require("node").init(fn)`、`node:launch`、`node:status` | [node.lua](../src/lualib/base/node.lua) |
 | 统一服务托管壳与命令白名单 | 入口 [service/init.lua](../src/service/init.lua)；`require("service").start` | [service.lua](../src/lualib/base/service.lua) |
 | 节点内服务间 RPC | `require("rpc")`：`call` / `call_timeout` / `call_no_timeout` / `send` | [rpc.lua](../src/lualib/base/rpc.lua) |
+| 底座框架错误码（4 个核心码） | `require("base_error")`：`succ`/`call_fail`/`timeout`/`invalid_command` | [base_error.lua](../src/lualib/base/base_error.lua) |
 | 统一结构化服务日志 | `require("log")`：`info`、`failure` | [log.lua](../src/lualib/base/log.lua) |
 
 ---
@@ -41,6 +42,6 @@
   - `rpc.call_timeout`：嵌套调用时内层超时须小于外层，给上游留出返回业务错误的时间；
   - `rpc.call_no_timeout`：仅用于 `init`、`drain` 或不可中途丢弃的持久化写库；
   - `rpc.send`：异步单向投递，返回成功只代表进入 Skynet 队列。
-- **总是检查返回值首位的 `error_code`**（来自 `common/enum/error_code.lua`），失败分支必须用 `log.failure` 记录关键方法与标识。
+- **总是检查返回值首位的错误码**（底座框架码来自 [base_error.lua](../src/lualib/base/base_error.lua)，业务项目可扩展自身错误码），失败分支必须用 `log.failure` 记录关键方法与标识。
 - **防协程重入**：每次 `rpc.call*`、`skynet.sleep`、socket 读写都会让出协程；对同一业务主键（同一用户、应用或租约）的写操作必须用 `skynet.queue` 串行化，并用 Lua 5.5 `<close>` 守卫保证异常时释放锁计数或资源。
 - **控制文件约定**：`node.init` 就绪后写 `<control_dir>/skynet-ready`，轮询 `<control_dir>/skynet-stop` 触发优雅关服，轮询 `<control_dir>/skynet-hotfix` 触发热修。

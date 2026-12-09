@@ -19,22 +19,15 @@ local Loader = {}
 ---@field commands table<string, boolean>
 
 ---@class server.ClusterConfig
+---@field auth "none"|"allowlist" 跨节点调用鉴权模式（必填）
 ---@field bind_host string?
 ---@field port integer?
 ---@field peers table<string, string>?
----@field key_file string?
 ---@field exposed table<string, server.ClusterExposedRule>?
-
----@class server.ApplicationConfig
----@field id string?
----@field schema string?
----@field instances integer
----@field key string?
 
 ---@class server.TemplateConfig
 ---@field runtime server.RuntimeConfig
 ---@field worker_thread integer
----@field protocol { agent_gateway_schema_dir: string }
 ---@field database server.DatabaseConfig?
 ---@field cluster server.ClusterConfig?
 
@@ -148,11 +141,10 @@ function Loader.safe_absolute_path(value, field)
     return path
 end
 
----读取模板级默认运行参数。
+---读取底座级默认运行参数。
 ---@return table
 function Loader.defaults()
     local skynet = require("skynet")
-    local common_root = skynet.getenv("common_root")
     return {
         worker_thread = tonumber(skynet.getenv("thread")),
         runtime = {
@@ -160,9 +152,6 @@ function Loader.defaults()
             base_root = skynet.getenv("base_root"),
             skynet_root = skynet.getenv("skynet_root"),
         },
-        protocol = common_root and {
-            agent_gateway_schema_dir = common_root .. "proto",
-        } or nil,
     }
 end
 
@@ -181,14 +170,16 @@ function Loader.template_env()
     return env
 end
 
----构造平台数据库默认配置。
+---构造 MongoDB 默认连接配置（由调用方指定数据库名）。
+---@param database_name string
 ---@param service_name string?
 ---@return server.DatabaseConfig
-function Loader.mongo_database(service_name)
+function Loader.mongo_database(database_name, service_name)
+    Loader.string_field(database_name, "database.name")
     return {
         host = "127.0.0.1",
         port = 18083,
-        name = "skynet_agent",
+        name = database_name,
         authdb = "admin",
         username = "root",
         service = service_name or "database.base",
@@ -244,15 +235,19 @@ end
 
 ---@param cluster table
 local function validate_cluster(cluster)
+    assert(
+        cluster.auth == "none" or cluster.auth == "allowlist",
+        "服务器配置 cluster.auth 必须是 none 或 allowlist"
+    )
+    if cluster.auth == "none" then
+        assert(cluster.exposed == nil, "服务器配置 cluster.auth 为 none 时禁止配置 cluster.exposed")
+    end
     if cluster.bind_host ~= nil then
         local bind_host = Loader.string_field(cluster.bind_host, "cluster.bind_host")
         assert(not bind_host:find("%s"), "服务器配置 cluster.bind_host 不能包含空白字符")
     end
     if cluster.port ~= nil then
         Loader.integer_field(cluster.port, "cluster.port", 0, 65535)
-    end
-    if cluster.key_file ~= nil then
-        Loader.string_field(cluster.key_file, "cluster.key_file")
     end
     if cluster.peers ~= nil then
         local peers = Loader.table_field(cluster.peers, "cluster.peers")
@@ -299,10 +294,6 @@ local function validate_template(config)
     assert(runtime.control_dir ~= "", "服务器配置 runtime.control_dir 不能是根目录")
     if runtime.debug_console_port ~= nil then
         Loader.integer_field(runtime.debug_console_port, "runtime.debug_console_port", 1, 65535)
-    end
-    if config.protocol ~= nil then
-        local protocol = Loader.table_field(config.protocol, "protocol")
-        Loader.string_field(protocol.agent_gateway_schema_dir, "protocol.agent_gateway_schema_dir")
     end
     if config.cluster ~= nil then
         validate_cluster(Loader.table_field(config.cluster, "cluster"))

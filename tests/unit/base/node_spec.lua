@@ -1,5 +1,5 @@
 local Scope = require("testkit.modules")
-local error_code = require("error_code")
+local base_error = require("base_error")
 
 describe("node", function()
     local scope, instance, runtime, start, dispatch, environment, result, start_services
@@ -97,8 +97,8 @@ describe("node", function()
             ["rpc"] = {
                 call_no_timeout = function(address, command, params)
                     calls[#calls + 1] = { address, command, params }
-                    if command == "init" and address == failure then return error_code.call_fail end
-                    return error_code.succ, true
+                    if command == "init" and address == failure then return base_error.call_fail end
+                    return base_error.succ, true
                 end,
             },
             ["etc.cfg"] = {
@@ -259,7 +259,7 @@ describe("node", function()
         failure = 13
         local original_call = package.loaded["rpc"].call_no_timeout
         package.loaded["rpc"].call_no_timeout = function(address, command, ...)
-            if command == "close" and address == 13 then return error_code.call_fail end
+            if command == "close" and address == 13 then return base_error.call_fail end
             return original_call(address, command, ...)
         end
         start()
@@ -291,7 +291,7 @@ describe("node", function()
                 select = function(_, timeout)
                     assert.are.equal(300, timeout)
                     local index = 0
-                    local responses = { { error_code.succ, "ready" }, { error_code.call_fail }, false }
+                    local responses = { { base_error.succ, "ready" }, { base_error.call_fail }, false }
                     return function()
                         index = index + 1
                         if index <= 3 then return requests[index], responses[index] end
@@ -303,7 +303,7 @@ describe("node", function()
         assert.same({ { 10, "lua", "status", n = 3 }, { 11, "lua", "status", n = 3 }, { 12, "lua", "status", n = 3 },
             { 13, "lua", "status", n = 3 }, { 14, "lua", "status", n = 3 },
             { 15, "lua", "status", n = 3 } }, requests)
-        assert.same(table.pack(error_code.succ, table.concat({
+        assert.same(table.pack(base_error.succ, table.concat({
             ".database 10 ready", ".worker_1 11 failed", ".worker_2 12 failed", ".coordinator_1 13 unavailable",
             ".transport_1 14 unavailable", ".entry 15 unavailable",
         }, "\n")), result)
@@ -313,7 +313,7 @@ describe("node", function()
         start()
         local original_call = package.loaded["rpc"].call_no_timeout
         package.loaded["rpc"].call_no_timeout = function(address, command, ...)
-            if address == 15 then return error_code.call_fail end
+            if address == 15 then return base_error.call_fail end
             return original_call(address, command, ...)
         end
         assert.is_false(instance:close())
@@ -324,7 +324,7 @@ describe("node", function()
     it("关服在 fork 前防重入并按清理结果退出", function()
         start()
         dispatch(1, 9, "shutdown")
-        assert.same(table.pack(error_code.succ, true), result)
+        assert.same(table.pack(base_error.succ, true), result)
         dispatch(1, 9, "shutdown")
         assert.is_true(instance.shutdown_started)
         -- forks[1] 是控制文件轮询协程，forks[2] 是 shutdown 协程。

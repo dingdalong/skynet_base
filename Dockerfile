@@ -25,7 +25,6 @@ COPY server/server_template/3rd/skynet/lualib ./3rd/skynet/lualib
 COPY server/server_template/3rd/skynet/service ./3rd/skynet/service
 COPY server/server_template/3rd/lua-protobuf/*.lua ./3rd/lua-protobuf/
 COPY server/server_template/3rd/luaposix/LICENSE /usr/share/doc/luaposix/copyright
-COPY common/enum ../../common/enum
 COPY server/server_template/etc/config.path server/server_template/etc/export_path.lua ./etc/
 COPY server/server_template/src/lualib ./src/lualib
 COPY server/server_template/src/clusteragent.lua server/server_template/src/clustersender.lua ./src/
@@ -51,7 +50,6 @@ RUN curl -fsSL https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.
     && make install \
     && luarocks install busted 2.3.0-1 \
     && rm -rf /tmp/luarocks-3.13.0
-COPY common/enum ../../common/enum
 COPY server/server_template/etc ./etc
 COPY server/server_template/src ./src
 COPY server/server_template/deploy ./deploy

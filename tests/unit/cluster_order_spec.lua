@@ -128,6 +128,7 @@ describe("cluster 大小包同优先级保序包装器", function()
             ["etc.cfg"] = {
                 runtime = { skynet_root = root .. "/" },
                 cluster = {
+                    auth = "allowlist",
                     exposed = {
                         [".app_endpoint"] = { commands = { request = true } },
                     },
@@ -151,5 +152,62 @@ describe("cluster 大小包同优先级保序包装器", function()
             _G.__cluster_agent_test.rawcall(55, "lua", "disconnect", 10)
         end)
         assert.are.equal(1, trashed)
+    end)
+
+    it("clusteragent 在 auth=none 时直通原生 skynet（零拆包开销）并拒绝缺失 auth 或混配 exposed", function()
+        local root = temp_skynet_root("clusteragent.lua", [[
+            local skynet = require("skynet")
+            local socket = require("skynet.socket")
+            _G.__cluster_agent_none = {
+                same = socket.lwrite == socket.write,
+                rawcall = skynet.rawcall,
+            }
+        ]])
+        local write_fn = function() end
+        local lwrite_fn = function() end
+        local fake_socket = { write = write_fn, lwrite = lwrite_fn }
+        local rawcall_fn = function() return "direct" end
+        local unpacked = 0
+        local fake_skynet = {
+            unpack = function()
+                unpacked = unpacked + 1
+                return "x"
+            end,
+            rawcall = rawcall_fn,
+        }
+        local scope = Scope.new({
+            ["skynet.socket"] = fake_socket,
+            skynet = fake_skynet,
+            ["etc.cfg"] = {
+                runtime = { skynet_root = root .. "/" },
+                cluster = { auth = "none" },
+            },
+        })
+        finally(function()
+            _G.__cluster_agent_none = nil
+            scope:restore()
+            os.remove(root .. "/service/clusteragent.lua")
+            require("lfs").rmdir(root .. "/service")
+            require("lfs").rmdir(root)
+        end)
+
+        assert(loadfile("src/clusteragent.lua"))(1, 2, 3)
+        assert.are.equal(write_fn, fake_socket.lwrite)
+        assert.is_true(_G.__cluster_agent_none.same)
+        assert.are.equal(rawcall_fn, _G.__cluster_agent_none.rawcall)
+        assert.are.equal("direct", _G.__cluster_agent_none.rawcall(55, "lua", "any", 1))
+        assert.are.equal(0, unpacked)
+
+        package.loaded["etc.cfg"] = {
+            runtime = { skynet_root = root .. "/" },
+            cluster = {},
+        }
+        assert.error_matches(function() assert(loadfile("src/clusteragent.lua"))() end, "cluster.auth")
+
+        package.loaded["etc.cfg"] = {
+            runtime = { skynet_root = root .. "/" },
+            cluster = { auth = "none", exposed = {} },
+        }
+        assert.error_matches(function() assert(loadfile("src/clusteragent.lua"))() end, "禁止配置 cluster.exposed")
     end)
 end)

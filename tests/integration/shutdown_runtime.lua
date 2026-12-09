@@ -1,6 +1,6 @@
 local skynet = require("skynet.manager")
 local rpc = require("rpc")
-local error_code = require("error_code")
+local base_error = require("base_error")
 
 local runtime = require("fixtures.shutdown.test_runtime")
 local mode = runtime.shutdown_mode
@@ -47,7 +47,7 @@ else
             local worker = skynet.localname(".shutdown_worker_1")
             skynet.fork(function()
                 local code, result = rpc.call(worker, "work")
-                assert(code == error_code.succ and result == "work_done")
+                assert(code == base_error.succ and result == "work_done")
                 work_completed = true
             end)
             while not work_started do
@@ -60,7 +60,7 @@ else
                     skynet.sleep(1)
                 end
                 local code, result = rpc.call(worker, "ping")
-                assert(code == error_code.succ and result == "pong")
+                assert(code == base_error.succ and result == "pong")
                 ping_during_close = true
             end)
         end

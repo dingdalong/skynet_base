@@ -4,7 +4,7 @@ local Service = require("service")
 local hotfix = require("hotfix")
 local rpc = require("rpc")
 local log = require("log")
-local error_code = require("error_code")
+local base_error = require("base_error")
 local HotfixWatch = require("helper.hotfix_watch")
 
 ---@class base.Node
@@ -44,7 +44,7 @@ function Node:launch(name, count, params, registered_name)
         self.services[#self.services + 1] = service
         skynet.name(registered, address)
         local code = rpc.call_no_timeout(address, "init", params or {})
-        assert(code == error_code.succ, "初始化服务失败: " .. registered)
+        assert(code == base_error.succ, "初始化服务失败: " .. registered)
         service.ready = true
         addresses[index] = address
     end
@@ -115,7 +115,7 @@ function Node:status()
     end
     local states = {}
     for request, response in requests:select(300) do
-        states[request[1]] = response and response[1] == error_code.succ and response[2] or "failed"
+        states[request[1]] = response and response[1] == base_error.succ and response[2] or "failed"
     end
     local lines = {}
     for _, service in ipairs(self.services) do
@@ -147,7 +147,7 @@ function Node:close()
     for index = #self.services, 1, -1 do
         local service = self.services[index]
         local code, closed = rpc.call_no_timeout(service.address, "close")
-        service.closed = code == error_code.succ and closed == true
+        service.closed = code == base_error.succ and closed == true
         if not service.closed then
             succeeded = false
             log.failure(SERVICE_NAME, "close", string.format(

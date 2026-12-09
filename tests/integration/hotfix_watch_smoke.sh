@@ -46,7 +46,6 @@ wait_file() {
 
 mkdir -p "$template" "$project/etc" "$project/src/lualib" "$project/src/service/watch_worker" \
     "$temp_dir/ctrl-main" "$temp_dir/ctrl-peer"
-ln -s "$template_dir/../../common" "$temp_dir/common"
 cp -R "$template_dir/src" "$template/src"
 for entry in 3rd luaclib bin etc deploy; do
     ln -s "$template_dir/$entry" "$template/$entry"
@@ -54,7 +53,6 @@ done
 
 cat >"$project/etc/config" <<'EOF'
 base_root = "../server_template/"
-extra_lua_path = "../../common/enum/?.lua;"
 thread = 2
 include "../../server_template/etc/config.path"
 EOF

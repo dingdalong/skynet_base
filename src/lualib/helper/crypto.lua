@@ -1,4 +1,4 @@
-local raw = require("agent_crypto")
+local raw = require("skynet_crypto")
 local client_crypt = require("client.crypt")
 
 local M = {}

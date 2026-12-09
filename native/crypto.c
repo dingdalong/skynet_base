@@ -52,7 +52,7 @@ static int equals(lua_State *L) {
     return 1;
 }
 
-LUAMOD_API int luaopen_agent_crypto(lua_State *L) {
+LUAMOD_API int luaopen_skynet_crypto(lua_State *L) {
     const luaL_Reg api[] = {
         {"random_bytes", random_bytes},
         {"derive", derive},

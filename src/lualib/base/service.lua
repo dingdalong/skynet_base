@@ -1,6 +1,6 @@
 local class = require("class")
 local skynet = require("skynet")
-local error_code = require("error_code")
+local base_error = require("base_error")
 local hotfix = require("hotfix")
 local log = require("log")
 
@@ -52,16 +52,16 @@ end
 ---@param context base.CommandContext
 ---@param command string
 ---@param ... any
----@return error_code
+---@return base_error
 ---@return any ...
 function Service:invoke(context, command, ...)
     if command == "status" then
-        return error_code.succ,
+        return base_error.succ,
             self.state == "ready" and self.instance.status and self.instance:status() or self.state
     end
     if command == "init" then
         if self.state ~= "created" then
-            return error_code.invalid_command
+            return base_error.invalid_command
         end
         self.owner = context.source
         self.state = "initializing"
@@ -71,20 +71,20 @@ function Service:invoke(context, command, ...)
         assert(self.state == "initializing", "服务初始化被关闭中断")
         self.state = "ready"
         log.info(SERVICE_NAME, "init", "服务就绪")
-        return error_code.succ, true
+        return base_error.succ, true
     end
     if command == "close" then
         if context.source ~= self.owner then
-            return error_code.invalid_command
+            return base_error.invalid_command
         end
         if self.close_result ~= nil then
-            return self.close_result and error_code.succ or error_code.call_fail, self.close_result
+            return self.close_result and base_error.succ or base_error.call_fail, self.close_result
         end
         if self.state == "closing" then
             local co = coroutine.running()
             self.close_waiters[#self.close_waiters + 1] = co
             skynet.wait(co)
-            return self.close_result and error_code.succ or error_code.call_fail, self.close_result
+            return self.close_result and base_error.succ or base_error.call_fail, self.close_result
         end
         self.state = "closing"
         self.close_waiters = {}
@@ -109,16 +109,16 @@ function Service:invoke(context, command, ...)
         if not succeeded then
             log.failure(SERVICE_NAME, "close", ok and "清理返回失败" or result)
         end
-        return succeeded and error_code.succ or error_code.call_fail, succeeded
+        return succeeded and base_error.succ or base_error.call_fail, succeeded
     end
     local allowed = self.instance.commands[command] == true
     local cleanup = (self.state == "closing" or self.close_result ~= nil) and self.instance.closing_commands
         and self.instance.closing_commands[command]
     if not allowed or (self.state ~= "ready" and not cleanup) then
         log.info(SERVICE_NAME, "dispatch", "拒绝命令 command=%s state=%s", tostring(command), self.state)
-        return error_code.invalid_command
+        return base_error.invalid_command
     end
-    return error_code.succ, self:_invoke(command, context, ...)
+    return base_error.succ, self:_invoke(command, context, ...)
 end
 
 ---@param session integer
@@ -135,7 +135,7 @@ function Service:dispatch(session, source, command, ...)
         end
         log.failure(SERVICE_NAME, tostring(command), result[2])
         if session ~= 0 then
-            skynet.retpack(error_code.call_fail)
+            skynet.retpack(base_error.call_fail)
         end
         return
     end

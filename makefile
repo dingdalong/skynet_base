@@ -43,7 +43,7 @@ DEV_IMAGE_DEP ?= dev-image
 
 test: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh -eu -c ' \
-		lpath="$$(bin/lua etc/export_path.lua etc/config.path lua_path);../../common/enum/?.lua;./tests/?.lua;./tests/?/init.lua"; \
+		lpath="$$(bin/lua etc/export_path.lua etc/config.path lua_path);./tests/?.lua;./tests/?/init.lua"; \
 		cpath="$$(bin/lua etc/export_path.lua etc/config.path lua_cpath)"; \
 		busted --lpath="$$lpath" --cpath="$$cpath" \
 			--helper=src/lualib/base/preload.lua tests/unit \

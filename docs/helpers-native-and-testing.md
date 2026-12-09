@@ -11,7 +11,7 @@
 | 加载、共享与编解码 Protobuf | `require("helper.protobuf")` | [protobuf.lua](../src/lualib/helper/protobuf.lua) |
 | 多实例工作服务轮询 / 按键一致性路由 | `require("helper.service_pool")` | [service_pool.lua](../src/lualib/helper/service_pool.lua) |
 | 读取镜像盖章后的发布号 | `require("helper.node_version").read` | [node_version.lua](../src/lualib/helper/node_version.lua) |
-| 共享原生加密 C 模块 | `agent_crypto` | [crypto.c](../native/crypto.c) |
+| 共享原生加密 C 模块 | `skynet_crypto` | [crypto.c](../native/crypto.c) |
 | 唯一路径真源与测试路径展开 | `etc/config.path`、`etc/export_path.lua` | [config.path](../etc/config.path) · [export_path.lua](../etc/export_path.lua) |
 | 构建期校验与运维脚本 | `check_modules`、`stamp-version`、`check-submodules`、`console` | [check_modules.lua](../deploy/check_modules.lua) · [stamp-version.sh](../deploy/stamp-version.sh) · [check-submodules.sh](../deploy/check-submodules.sh) · [console.sh](../deploy/console.sh) |
 | 离线单测打桩与基础集成断言 | `testkit.modules`、`testkit.support` | [modules.lua](../tests/testkit/modules.lua) · [support.lua](../tests/testkit/support.lua) |

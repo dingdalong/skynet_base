@@ -3,8 +3,19 @@ local socket = require("skynet.socket")
 local config = require("etc.cfg")
 -- 统一大小包发送优先级，避免 >32 KiB 跨节点大响应被小包插队乱序或饿死。
 socket.lwrite = socket.write
+
+local cluster_config = config.cluster or {}
+local auth = cluster_config.auth
+assert(auth == "none" or auth == "allowlist", "服务器配置 cluster.auth 必须是 none 或 allowlist")
+
+if auth == "none" then
+    assert(cluster_config.exposed == nil, "服务器配置 cluster.auth 为 none 时禁止配置 cluster.exposed")
+    assert(loadfile(config.runtime.skynet_root .. "service/clusteragent.lua"))(...)
+    return
+end
+
 local remote = setmetatable({}, { __index = skynet })
-local exposed = (config.cluster and config.cluster.exposed) or {}
+local exposed = cluster_config.exposed or {}
 
 local function authorize(address, message, size)
     local command = skynet.unpack(message, size)

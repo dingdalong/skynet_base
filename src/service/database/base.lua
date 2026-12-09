@@ -6,11 +6,10 @@ local log = require("log")
 ---@class database.Base
 ---@field client table? 节点独占的 MongoDB 客户端
 ---@field db table? 当前业务库
----@field initial_collection string 节点启动时确保存在的可写集合名
+---@field initial_collection string? 节点启动时确保存在的可写集合名（可选）
 local Database = class()
 
--- 应用库的默认集合：App Center 开通专属库时创建，应用节点启动时确认可写。平台节点在各自子类中覆盖。
-Database.initial_collection = "_app_center"
+Database.initial_collection = nil
 
 Database.commands = {
     find = true,
@@ -44,7 +43,9 @@ function Database:init()
     assert(database.password and database.password ~= "", "数据库密码未配置")
     self.client = mongo.client(database)
     self.db = self.client:getDB(database.name)
-    self:ensure_collection(self.db, self.initial_collection)
+    if self.initial_collection then
+        self:ensure_collection(self.db, self.initial_collection)
+    end
     log.info("database", "init", "已连接 host=%s port=%d database=%s", database.host, database.port, database.name)
 end
 

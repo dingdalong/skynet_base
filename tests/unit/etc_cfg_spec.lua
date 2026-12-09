@@ -19,16 +19,13 @@ local function common_config()
         worker_thread = 8,
         database = { host = "localhost", port = 27017 },
         runtime = { control_dir = "/tmp" },
-        protocol = {
-            agent_gateway_schema_dir = "../../common/proto",
-        },
         cluster = {
+            auth = "allowlist",
             port = 18082,
             peers = {
                 center = "127.0.0.1:18081",
                 gateway = "127.0.0.1:18082",
             },
-            key_file = "./gateway.key",
             exposed = {
                 [".gateway"] = { commands = { update = true, publish_batch = true } },
             },
@@ -188,13 +185,25 @@ describe("config.loader", function()
         end, "database.name")
     end)
 
-    it("校验 cluster 的 bind_host、端口、peers、key_file 与 exposed 白名单", function()
+    it("校验 cluster 的必填 auth、bind_host、端口、peers 与 exposed 白名单，且支持 mongo_database 参数化库名", function()
         local base_common = common_config()
         base_common.cluster.bind_host = "127.0.0.1"
         base_common.cluster.peers.v6 = "[::1]:18081"
         local built = loader.build(base_common, {})
         assert.are.equal("127.0.0.1", built.cluster.bind_host)
 
+        local none_common = common_config()
+        none_common.cluster = { auth = "none", port = 18090 }
+        assert.are.equal("none", loader.build(none_common, {}).cluster.auth)
+
+        local db = loader.mongo_database("game_db", "database.custom")
+        assert.are.equal("game_db", db.name)
+        assert.are.equal("database.custom", db.service)
+        assert.error_matches(function() loader.mongo_database("") end, "database.name")
+
+        assert_build_error(function(common) common.cluster.auth = nil end, "cluster.auth")
+        assert_build_error(function(common) common.cluster.auth = "invalid" end, "cluster.auth")
+        assert_build_error(function(common) common.cluster.auth = "none" end, "禁止配置 cluster.exposed")
         assert_build_error(function(common) common.cluster.bind_host = "" end, "cluster.bind_host")
         assert_build_error(function(common) common.cluster.bind_host = "0.0.0.0 bad" end, "cluster.bind_host")
         assert_build_error(function(common) common.cluster.port = 70000 end, "cluster.port")
@@ -202,7 +211,6 @@ describe("config.loader", function()
         assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:abc" end, "cluster.peers.center")
         assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:0" end, "cluster.peers.center")
         assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:70000" end, "cluster.peers.center")
-        assert_build_error(function(common) common.cluster.key_file = "" end, "cluster.key_file")
         assert_build_error(function(common)
             common.cluster.exposed[".gateway"].commands.update = "yes"
         end, "cluster.exposed.%.gateway.commands.update")
