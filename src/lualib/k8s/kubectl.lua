@@ -14,21 +14,16 @@ function M.run(args, opts)
     return process_runner.exec_binary(opts.bin or M.KUBECTL_BIN, args, opts)
 end
 
----将清单写入 0600 临时文件并执行 kubectl apply --server-side。
----@param namespace string?
----@param manifest_text string
----@param opts table?
----@return boolean ok, string stdout, string stderr, integer exit_code
-function M.apply(namespace, manifest_text, opts)
+local function run_with_manifest(sub_args, namespace, manifest_text, opts)
     opts = opts or {}
     assert(type(manifest_text) == "string" and #manifest_text > 0, "K8s 清单内容不能为空")
     local temp_path = assert(agent_fs.temporary_file(manifest_text))
     local cleanup <close> = setmetatable({}, {
         __close = function() os.remove(temp_path) end,
     })
-    local args = { "apply", "--server-side", "--force-conflicts" }
-    if opts.field_manager then
-        args[#args + 1] = "--field-manager=" .. opts.field_manager
+    local args = {}
+    for i = 1, #sub_args do
+        args[#args + 1] = sub_args[i]
     end
     if namespace and namespace ~= "" then
         args[#args + 1] = "-n"
@@ -37,6 +32,38 @@ function M.apply(namespace, manifest_text, opts)
     args[#args + 1] = "-f"
     args[#args + 1] = temp_path
     return M.run(args, opts)
+end
+
+---将清单写入 0600 临时文件并执行 kubectl apply --server-side。
+---@param namespace string?
+---@param manifest_text string
+---@param opts table?
+---@return boolean ok, string stdout, string stderr, integer exit_code
+function M.apply(namespace, manifest_text, opts)
+    opts = opts or {}
+    local sub_args = { "apply", "--server-side", "--force-conflicts" }
+    if opts.field_manager then
+        sub_args[#sub_args + 1] = "--field-manager=" .. opts.field_manager
+    end
+    return run_with_manifest(sub_args, namespace, manifest_text, opts)
+end
+
+---将清单写入 0600 临时文件并执行 kubectl create。
+---@param namespace string?
+---@param manifest_text string
+---@param opts table?
+---@return boolean ok, string stdout, string stderr, integer exit_code
+function M.create(namespace, manifest_text, opts)
+    return run_with_manifest({ "create" }, namespace, manifest_text, opts)
+end
+
+---将清单写入 0600 临时文件并执行 kubectl replace（整份覆盖，清除已删键）。
+---@param namespace string?
+---@param manifest_text string
+---@param opts table?
+---@return boolean ok, string stdout, string stderr, integer exit_code
+function M.replace(namespace, manifest_text, opts)
+    return run_with_manifest({ "replace" }, namespace, manifest_text, opts)
 end
 
 ---@param namespace string

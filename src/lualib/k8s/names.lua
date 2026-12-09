@@ -28,9 +28,11 @@ function M.pvc_name(app_id)
 end
 
 ---@param app_id string
+---@param template_name string
 ---@return string
-function M.sandbox_policy_name(app_id)
-    return "sb-" .. M.app_hash(app_id)
+function M.sandbox_policy_name(app_id, template_name)
+    assert(type(template_name) == "string" and template_name ~= "", "沙盒模板名不能为空")
+    return string.format("sb-%s-%s", M.app_hash(app_id), template_name)
 end
 
 ---@param app_id string

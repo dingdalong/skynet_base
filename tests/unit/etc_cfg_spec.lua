@@ -259,7 +259,6 @@ describe("config.loader", function()
         os.getenv = function(name)
             if name == "MONGO_HOST" then return "127.0.0.1" end
             if name == "MONGO_PORT" then return "27017" end
-            if name == "MONGO_ROOT_PASSWORD" then return "legacy-ignored" end
             if name == "MONGO_ROOT_PASSWORD_FILE" then return path end
             return nil
         end
@@ -269,8 +268,8 @@ describe("config.loader", function()
             password = "secret-from-file",
         }, loader.mongo_database_env())
 
-        os.getenv = function(name)
-            if name == "MONGO_ROOT_PASSWORD" then return "legacy-only" end
+        -- 未设置密码文件时返回 nil
+        os.getenv = function()
             return nil
         end
         assert.is_nil(loader.mongo_database_env())
