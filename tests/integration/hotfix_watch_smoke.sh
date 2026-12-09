@@ -4,7 +4,7 @@ set -eu
 template_dir=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd)
 temp_dir=$(mktemp -d)
 project="$temp_dir/server/project"
-template="$temp_dir/server/server_template"
+template="$temp_dir/server/skynet_base"
 node_pid=
 peer_pid=
 node_log="$temp_dir/node.log"
@@ -52,9 +52,9 @@ for entry in 3rd luaclib bin etc deploy; do
 done
 
 cat >"$project/etc/config" <<'EOF'
-base_root = "../server_template/"
+base_root = "../skynet_base/"
 thread = 2
-include "../../server_template/etc/config.path"
+include "../../skynet_base/etc/config.path"
 EOF
 
 cat >"$project/src/lualib/watch_helper.lua" <<'EOF'
@@ -97,7 +97,7 @@ package.loaded["etc.cfg"] = {
     runtime = {
         control_dir = os.getenv("NODE_CONTROL_DIR") or "/tmp",
         debug_console_port = tonumber(os.getenv("SKYNET_DEBUG_CONSOLE_PORT") or ""),
-        base_root = "../server_template/",
+        base_root = "../skynet_base/",
     },
 }
 local node = require("node")
@@ -111,7 +111,7 @@ EOF
 mkdir -p "$project/src/lualib/network"
 printf 'return {}\n' >"$project/src/lualib/network/nodes.lua"
 conflict_status=0
-(cd "$project" && ../server_template/bin/lua ../server_template/deploy/check_modules.lua) \
+(cd "$project" && ../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua) \
     >"$conflict_log" 2>&1 || conflict_status=$?
 if [ "$conflict_status" -eq 0 ]; then
     printf '%s\n' "模块名冲突时 check_modules.lua 必须报错" >&2
@@ -122,14 +122,14 @@ grep -Fq "模块名冲突" "$conflict_log" || {
     exit 1
 }
 rm -rf "$project/src/lualib/network"
-(cd "$project" && ../server_template/bin/lua ../server_template/deploy/check_modules.lua)
+(cd "$project" && ../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua)
 
 # 2. 同容器启动两个使用独立 NODE_CONTROL_DIR 的节点，验证热修全路径与控制目录隔离
 (cd "$project" && NODE_CONTROL_DIR="$temp_dir/ctrl-main" SKYNET_DEBUG_CONSOLE_PORT="$port" \
-    ../server_template/3rd/skynet/skynet etc/config) >"$node_log" 2>&1 &
+    ../skynet_base/3rd/skynet/skynet etc/config) >"$node_log" 2>&1 &
 node_pid=$!
 (cd "$project" && NODE_CONTROL_DIR="$temp_dir/ctrl-peer" SKYNET_DEBUG_CONSOLE_PORT="$peer_port" \
-    ../server_template/3rd/skynet/skynet etc/config) >"$peer_log" 2>&1 &
+    ../skynet_base/3rd/skynet/skynet etc/config) >"$peer_log" 2>&1 &
 peer_pid=$!
 
 wait_file "$node_pid" "$temp_dir/ctrl-main/skynet-ready"

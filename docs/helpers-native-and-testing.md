@@ -1,6 +1,6 @@
 # 通用工具库、原生 C 扩展与测试脚手架
 
-本手册索引底座 `helper/*` 通用工具、共享加密 C 模块、构建期校验脚本与测试工具包；跨客户端 `agent_runtime`、`process_runner` 与 `libarchive` 维护在 [平台扩展层说明](../../platform_sdk/README.md)。
+本手册索引底座 `helper/*` 通用工具、共享加密 C 模块、构建期校验脚本与测试工具包。
 
 ## 能力与源码入口
 
@@ -15,7 +15,7 @@
 | 唯一路径真源与测试路径展开 | `etc/config.path`、`etc/export_path.lua` | [config.path](../etc/config.path) · [export_path.lua](../etc/export_path.lua) |
 | 构建期校验与运维脚本 | `check_modules`、`stamp-version`、`check-submodules`、`console` | [check_modules.lua](../deploy/check_modules.lua) · [stamp-version.sh](../deploy/stamp-version.sh) · [check-submodules.sh](../deploy/check-submodules.sh) · [console.sh](../deploy/console.sh) |
 | 离线单测打桩与基础集成断言 | `testkit.modules`、`testkit.support` | [modules.lua](../tests/testkit/modules.lua) · [support.lua](../tests/testkit/support.lua) |
-| 派生项目统一单测 Make 模板 | `include ../server_template/project.mk` | [project.mk](../project.mk) |
+| 派生项目统一单测 Make 模板 | `include ../skynet_base/project.mk` | [project.mk](../project.mk) |
 
 ---
 
@@ -26,15 +26,16 @@
 - **Skynet 内阻塞 I/O、进程派生与管道红线**：
   - 阻塞式 `io.popen`、`read`、`poll` 与 `wait` 会占住整个 Skynet 工作线程；服务内等待 I/O 须使用 Skynet 协程接口。
   - 需要派生系统进程时避免在多线程 Skynet 进程中直接 `fork` 后继续运行 Lua；回收子进程时按归属等待对应 PID。
-  - 严禁在 Skynet 服务中对子进程管道调用 `skynet.socket.bind(fd)`（管道 EOF 后 Skynet 会将类型改写为 `SOCKET_TYPE_HALFCLOSE_READ`，导致 `force_close` 再次 `close(fd)` 与 `unistd.close` 双关误杀并发连接，详见 `L-161`）；须设为 `O_NONBLOCK` 后用 `unistd.read` + `skynet.sleep(1)` 排空，并由 `<close>` 守卫单次关闭。
+  - 严禁在 Skynet 服务中对子进程管道调用 `skynet.socket.bind(fd)`（管道 EOF 后 Skynet 会将类型改写为 `SOCKET_TYPE_HALFCLOSE_READ`，导致 `force_close` 再次 `close(fd)` 与 `unistd.close` 双关误杀并发连接，详见 [SB-004](../LESSONS.md#sb-004)）；须设为 `O_NONBLOCK` 后用 `unistd.read` + `skynet.sleep(1)` 排空，并由 `<close>` 守卫单次关闭。
 - **进程级信号处理**：信号处理作用于整个进程，服务 VM 注册信号处理会影响同一节点的其他服务，须保留 Skynet 已有处理（例如用 `SIGHUP` 重新打开日志）。
 
 ---
 
 ## 二、测试脚手架与 `project.mk` 接入
 
-- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../server_template/project.mk`（本平台节点引入 `include ../platform_sdk/project.mk`），即可直接获得镜像与单测目标；可用覆写变量为 `PROJECT_NAME`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
+- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标；可用覆写变量为 `PROJECT_NAME`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
 - **模块隔离打桩**：离线单元测试统一用 `testkit.modules` 的 `Scope.new(overrides)`（值为 `false` 表示清空缓存强制重载被测模块），并在 `after_each` 或 `finally` 调用 `scope:restore()`，避免测试间互相污染 `package.loaded`。
 - **底座自身验证命令**：
-  - `make -C server/server_template test`：跑全部底座离线 Busted 单测。
-  - `make -C server/server_template test-integration`：跑 5 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期与关服）。
+  - `make test`：跑全部底座离线 Busted 单测。
+  - `make test-integration`：跑 5 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期与关服）。
+  - `make check-format`：校验底座源码与配置格式。

@@ -2,7 +2,8 @@ SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
 REPOSITORY := $(abspath ../..)
-BASE_DIR ?= $(abspath ../server_template)
+BASE_DIR ?= $(abspath ../skynet_base)
+DOCKER_BUILD ?= sh $(BASE_DIR)/deploy/docker-build.sh
 DEV_RUN := docker run --rm --init
 PROJECT_NAME ?= $(notdir $(CURDIR))
 DEV_IMAGE ?= skynet-$(PROJECT_NAME)-dev:local
@@ -24,13 +25,13 @@ base-dev-image:
 	@$(MAKE) -C "$(BASE_DIR)" dev-image
 
 dev-image: $(DEV_IMAGE_DEPS)
-	@cd "$(REPOSITORY)" && sh deploy/docker-build.sh --load -f "server/$(PROJECT_NAME)/Dockerfile" --target dev -t "$(DEV_IMAGE)" .
+	@cd "$(REPOSITORY)" && $(DOCKER_BUILD) --load -f "server/$(PROJECT_NAME)/Dockerfile" --target dev -t "$(DEV_IMAGE)" .
 
 test: $(TEST_DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh -eu -c ' \
-		lpath="$$(../server_template/bin/lua ../server_template/etc/export_path.lua etc/config lua_path);./tests/?.lua;./tests/?/init.lua;$(EXTRA_TEST_PATHS)../server_template/tests/?.lua;../server_template/tests/?/init.lua"; \
-		cpath="$$(../server_template/bin/lua ../server_template/etc/export_path.lua etc/config lua_cpath)"; \
+		lpath="$$(../skynet_base/bin/lua ../skynet_base/etc/export_path.lua etc/config lua_path);./tests/?.lua;./tests/?/init.lua;$(EXTRA_TEST_PATHS)../skynet_base/tests/?.lua;../skynet_base/tests/?/init.lua"; \
+		cpath="$$(../skynet_base/bin/lua ../skynet_base/etc/export_path.lua etc/config lua_cpath)"; \
 		busted --lpath="$$lpath" --cpath="$$cpath" \
-			--helper=../server_template/src/lualib/base/preload.lua tests/unit \
+			--helper=../skynet_base/src/lualib/base/preload.lua tests/unit \
 	'
 	$(POST_TEST_CMD)

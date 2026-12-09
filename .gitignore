@@ -1,0 +1,14 @@
+.DS_Store
+._*
+*.o
+*.a
+*.so
+*.d
+*.log
+*.pid
+*.dSYM/
+__pycache__/
+bin/
+build/
+luaclib/
+logs/

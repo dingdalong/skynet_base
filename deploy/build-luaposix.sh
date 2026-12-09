@@ -1,7 +1,7 @@
 #!/bin/sh
 # Debian 构建镜像直接编译项目使用的原生子模块，使用同一份 Skynet Lua 头文件和解释器。
 set -eu
-cd /opt/skynet/server/server_template/3rd/luaposix
+cd /opt/skynet/server/skynet_base/3rd/luaposix
 lua_dir=../skynet/3rd/lua
 set -- luaposix-*.rockspec
 test "$#" = 1 && test -f "$1" || exit 1

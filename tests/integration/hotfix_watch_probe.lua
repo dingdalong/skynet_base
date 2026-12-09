@@ -86,8 +86,8 @@ skynet.start(function()
         local service_abs = base_root .. "/src/lualib/base/service.lua"
         local worker_rel = "src/service/watch_worker/init.lua"
         local helper_rel = "src/lualib/watch_helper.lua"
-        local node_rel = "../server_template/src/lualib/base/node.lua"
-        local service_rel = "../server_template/src/lualib/base/service.lua"
+        local node_rel = "../skynet_base/src/lualib/base/node.lua"
+        local service_rel = "../skynet_base/src/lualib/base/service.lua"
 
         local worker_src = support.read(worker_abs)
         local helper_src = support.read(helper_abs)
@@ -172,7 +172,7 @@ skynet.start(function()
         local unsupported_status, unsupported_summary = send_hotfix({ "src/main.lua" })
         support.equal(unsupported_status, "rejected")
         support.contains(unsupported_summary, "不支持热修 files=src/main.lua")
-        local self_status, self_summary = send_hotfix({ "../server_template/src/lualib/base/hotfix.lua" })
+        local self_status, self_summary = send_hotfix({ "../skynet_base/src/lualib/base/hotfix.lua" })
         support.equal(self_status, "rejected")
         support.contains(self_summary, "不支持热修")
 

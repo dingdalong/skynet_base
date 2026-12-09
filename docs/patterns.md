@@ -1,6 +1,6 @@
 # 开发模式、目录归纳与热修规范
 
-本手册回答写服务端 Lua 代码时最常遇到的设计问题：**运行入口与代码放哪、用 `class` 还是纯模块、怎么写注释、怎么写可热修代码**。
+本手册回答写服务端 Lua 代码时最常遇到的设计问题：**运行入口与分层路径、代码放哪、用 `class` 还是纯模块、怎么写注释、怎么写可热修代码**。
 
 ## 能力与源码入口
 
@@ -9,29 +9,33 @@
 | 浅拷贝 / 深拷贝 table（已全局预加载） | `table.copy`、`table.deep_copy` | [preload.lua](../src/lualib/base/preload.lua) · [table.lua](../src/lualib/luaext/table.lua) |
 | 定义有状态类与构造器 | `require("class")()`、`Class:new(...)` | [class.lua](../src/lualib/base/class.lua) |
 | 模块热修校验与原位替换 | `require("hotfix")` | [hotfix.lua](../src/lualib/base/hotfix.lua) |
-| 节点热修文件映射与广播 | `require("helper.hotfix_watch")` | [hotfix_watch.lua](../src/lualib/helper/hotfix_watch.lua) |
+| 节点多层热修文件映射与广播 | `require("helper.hotfix_watch")` | [hotfix_watch.lua](../src/lualib/helper/hotfix_watch.lua) |
 
 ---
 
-## 一、目录怎么归纳
+## 一、目录归纳与统一分层路径
 
-### 运行目录与启动入口
+### 运行目录与路径基准（两种相对规则严禁混淆）
 
-- 节点统一从 Linux 镜像的 `/opt/skynet/server/<项目>` 启动，模板位于 `../server_template`，公共资源位于 `../../common`，启动命令为 `../server_template/3rd/skynet/skynet etc/config`。
-- 发布号维护在项目根目录 `VERSION`（由 `helper.node_version.read()` 读取），模块搜索路径唯一真源为 [config.path](../etc/config.path)，镜像构建期由 [check_modules.lua](../deploy/check_modules.lua) 拦截项目与模板同名模块冲突。
+- 节点统一从 Linux 镜像的 `/opt/skynet/server/<项目>` 启动，底座位于 `../skynet_base`，启动命令为 `../skynet_base/3rd/skynet/skynet etc/config`。
+- **`include` 路径**：相对**写该行的配置文件所在目录**解析（例如节点 `etc/config` 写 `include "../../skynet_base/etc/config.path"`）。
+- **配置变量值**（`base_root`、`extra_layers`）：运行时相对**进程工作目录** `/opt/skynet/server/<项目>` 解析（例如 `base_root = "../skynet_base/"`）。
+- **统一多层布局**：每层均遵循 `src/`、`src/lualib/`、`src/service/`、`luaclib/` 目录布局；[config.path](../etc/config.path) 接收有序层列表 `extra_layers` 并导出 `layer_roots` 供 `HotfixWatch` 与独立脚本（经 `dofile` 调用 [export_path.lua](../etc/export_path.lua)）共用。
+- **短名拍平规则**：仅规范化后与 `base_root` 相等的那一层拍平 `src/lualib/base/` 短名；构建期由 [check_modules.lua](../deploy/check_modules.lua) 拦截跨层同名模块冲突。
+- 发布号维护在项目根目录 `VERSION`（由 `helper.node_version.read()` 读取）。
 
-### `server_template` 内部
+### `skynet_base` 内部目录
 
 - `src/lualib/luaext/`：Lua 官方标准库增强，由 `preload.lua` 在每个服务 VM 启动前预加载（Busted 单测同样经 `--helper` 加载）。**只放极稳定、高频、零业务语义的纯函数**。
-- `src/lualib/base/`：框架核心（在 `etc/config.path` 中拍平，业务代码用短名 `require("class")` / `require("rpc")` / `require("log")`）。
-- `src/lualib/helper/`：跨节点复用的独立纯工具模块（按需 `require("helper.xxx")`，支持热修）。
-- `src/lualib/config/`、`network/`、`k8s/`：配置校验、协议集群、K8s 编排的专用公共库。
-- `src/service/`：统一服务启动壳、MongoDB 基类与业务应用端点。
-- `native/`：跨项目共享的 C 扩展；**单项目专属 C 模块严禁放进模板**。
+- `src/lualib/base/`：框架核心（在 `etc/config.path` 中拍平，业务代码用短名 `require("class")` / `require("rpc")` / `require("log")` / `require("base_error")`）。
+- `src/lualib/helper/`：跨项目复用的独立纯工具模块（按需 `require("helper.xxx")`，支持热修）。
+- `src/lualib/config/`、`network/`：通用配置校验器与跨节点 Cluster 封装。
+- `src/service/`：统一服务启动壳与 MongoDB 基类。
+- `native/`：纯通用 C 扩展（如 `skynet_crypto`）；**任何单业务项目专属 C 模块严禁放进底座**。
 
-### 派生业务 / 平台项目
+### 派生业务项目 / 中间层
 
-- `src/lualib/`：本项目内多个服务共用的库。
+- `src/lualib/`：本项目（或该中间层）内多个服务共用的库。
 - `src/service/<name>/init.lua`：服务入口；同目录其余 `.lua` 放仅该服务私有的子模块（如 `handler.lua`）。
 - `etc/cfg/`：唯一允许读取 `os.getenv` / `skynet.getenv` 的配置目录。
 - `native/`：仅本项目使用的 C 模块，在项目 `Dockerfile` 中编译到 `./luaclib/`。
@@ -40,13 +44,12 @@
 
 ## 二、放本地、增强旧模块、还是进底座？
 
-1. **先查再写**：写通用工具前，先扫 `server/server_template/docs/` 目录确认是否已有现成能力；已有则直接复用。
+1. **先查再写**：写通用工具前，先扫 `docs/` 目录确认是否已有现成能力；已有则直接复用。
 2. **同类能力优先增强**：职责一致且不夹带单业务假设时，优先兼容增强现有模块并补单测，不平行造第二套；若旧实现明显不适配，先规划小重构替换全部调用方并删除旧代码。
-3. **单项目先放本地，跨两项目立刻上提**：
+3. **分层归属原则**：
    - 纯 Lua 标准库缺口 → 进 `luaext/` + `preload.lua`（接受不可热修代价）；
-   - 跨节点基础设施 → 进 `server_template/src/lualib/` 对应目录；
-   - 仅 1 个项目用到或需求易变 → 先留在本项目 `src/service/<name>/` 或 `src/lualib/`；
-   - 第 2 个独立服务端项目出现相同需求 → 禁止复制粘贴，立即上提到 `server_template` 并统一调用方。
+   - 跨独立项目共用的 Skynet 基础设施 → 进 `skynet_base/src/lualib/` 对应目录；
+   - 单个业务体系内多节点共用（夹带平台协议、领域概念或部署约束） → 留在该业务仓的中间层或项目 `src/lualib/`，**严禁污染 `skynet_base`**。
 
 ---
 
@@ -60,7 +63,7 @@
 
 ## 四、Sumneko / LuaLS 注释约定
 
-配合仓库根目录 `.luarc.json`（Lua 5.5）：
+配合仓库根目录 [.luarc.json](../.luarc.json)（Lua 5.5）：
 
 - 每个 `class()` 顶部写 `---@class <模块>.<类名>`（继承写 `: <父模块>.<父类>`），逐项列出 `---@field` 与中文用途；构造器签名写 `---@field new fun(self: ..., ...): ...`。
 - 明确标注具体类型或字面量联合（如 `"running"|"closing"`），**避免笼统写 `table`**。

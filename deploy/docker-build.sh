@@ -1,0 +1,94 @@
+#!/bin/sh
+set -eu
+
+# 统一封装 docker buildx build：支持按配置透传可选代理（默认 auto，支持 off / system / <URL>），
+# 无需开启 TUN 即可在构建阶段使用本机或指定代理加速海外包下载。
+# 上层项目可通过 BUILD_EXTRA_NO_PROXY 追加私有仓库等免代理地址。
+
+rewrite_loopback() {
+    url=$1
+    printf '%s' "$url" | sed -E 's#^(https?://)(127\.0\.0\.1|localhost|\[::1\])(:|/|$)#\1host.docker.internal\3#'
+}
+
+read_macos_proxy() {
+    key_enable=$1
+    key_host=$2
+    key_port=$3
+    command -v scutil >/dev/null 2>&1 || return 0
+    scutil --proxy 2>/dev/null | awk -v ke="$key_enable" -v kh="$key_host" -v kp="$key_port" '
+        $1 == ke && $2 == ":" { enabled = $3 }
+        $1 == kh && $2 == ":" { host = $3 }
+        $1 == kp && $2 == ":" { port = $3 }
+        END {
+            if (enabled == 1 && host != "" && port != "") {
+                printf "http://%s:%s", host, port
+            }
+        }
+    '
+}
+
+mode="${BUILD_PROXY:-auto}"
+http_p=""
+https_p=""
+no_p="${NO_PROXY:-${no_proxy:-}}"
+
+case "$mode" in
+    off|none|0|false|OFF|NONE|FALSE)
+        ;;
+    auto|system|AUTO|SYSTEM)
+        if [ "$mode" = "auto" ] || [ "$mode" = "AUTO" ]; then
+            http_p="${HTTP_PROXY:-${http_proxy:-}}"
+            https_p="${HTTPS_PROXY:-${https_proxy:-}}"
+        fi
+        if [ -z "$http_p" ] && [ -z "$https_p" ] && [ "$(uname -s)" = "Darwin" ]; then
+            http_p=$(read_macos_proxy HTTPEnable HTTPProxy HTTPPort)
+            https_p=$(read_macos_proxy HTTPSEnable HTTPSProxy HTTPSPort)
+        fi
+        ;;
+    *)
+        http_p="$mode"
+        https_p="$mode"
+        ;;
+esac
+
+if [ "${1:-}" = "--print-build-proxy" ]; then
+    if [ -n "$http_p" ]; then http_p=$(rewrite_loopback "$http_p"); fi
+    if [ -n "$https_p" ]; then https_p=$(rewrite_loopback "$https_p"); fi
+    printf '%s\n' "${https_p:-$http_p}"
+    exit 0
+fi
+
+if [ -n "$http_p" ] || [ -n "$https_p" ]; then
+    default_no_proxy="localhost,127.0.0.1,::1,.local"
+    if [ -n "${BUILD_EXTRA_NO_PROXY:-}" ]; then
+        default_no_proxy="${default_no_proxy},${BUILD_EXTRA_NO_PROXY}"
+    fi
+    if [ -n "$no_p" ]; then
+        no_p="${default_no_proxy},${no_p}"
+    else
+        no_p="$default_no_proxy"
+    fi
+    orig_http="$http_p"
+    orig_https="$https_p"
+    if [ -n "$http_p" ]; then http_p=$(rewrite_loopback "$http_p"); fi
+    if [ -n "$https_p" ]; then https_p=$(rewrite_loopback "$https_p"); fi
+
+    extra_host=0
+    if [ "$(uname -s)" != "Darwin" ] && { [ "$orig_http" != "$http_p" ] || [ "$orig_https" != "$https_p" ]; }; then
+        extra_host=1
+    fi
+
+    # 仅在确有代理值时追加 BuildKit 预定义代理参数（BuildKit 默认不将其计入缓存哈希）。
+    set -- --build-arg "NO_PROXY=$no_p" --build-arg "no_proxy=$no_p" "$@"
+    if [ -n "$https_p" ]; then
+        set -- --build-arg "HTTPS_PROXY=$https_p" --build-arg "https_proxy=$https_p" "$@"
+    fi
+    if [ -n "$http_p" ]; then
+        set -- --build-arg "HTTP_PROXY=$http_p" --build-arg "http_proxy=$http_p" "$@"
+    fi
+    if [ "$extra_host" = "1" ]; then
+        set -- --add-host=host.docker.internal:host-gateway "$@"
+    fi
+fi
+
+exec docker buildx build "$@"

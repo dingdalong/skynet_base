@@ -24,10 +24,10 @@ local function common_config()
             port = 18082,
             peers = {
                 center = "127.0.0.1:18081",
-                gateway = "127.0.0.1:18082",
+                entry = "127.0.0.1:18082",
             },
             exposed = {
-                [".gateway"] = { commands = { update = true, publish_batch = true } },
+                [".entry"] = { commands = { update = true, publish_batch = true } },
             },
         },
     }
@@ -153,15 +153,15 @@ describe("config.loader", function()
             return loader.defaults(), values
         end
 
-        local project, pvalues = from_layout("../server_template/", "../platform_sdk/")
+        local project, pvalues = from_layout("../skynet_base/", "../custom_layer/")
         assert.are.equal("/tmp", project.runtime.control_dir)
         assert.is_nil(project.runtime.debug_console_port)
-        assert.are.equal("../server_template/", project.runtime.base_root)
-        assert.are.equal("../server_template/3rd/skynet/", project.runtime.skynet_root)
-        assert.are.equal("./;../platform_sdk/;../server_template/", pvalues.layer_roots)
-        assert.matches("%.%./platform_sdk/src/lualib/%?%.lua", pvalues.lua_path)
-        assert.is_nil(pvalues.lua_path:find("../platform_sdk/src/lualib/base/", 1, true))
-        assert.is_truthy(pvalues.lua_path:find("../server_template/src/lualib/base/?.lua", 1, true))
+        assert.are.equal("../skynet_base/", project.runtime.base_root)
+        assert.are.equal("../skynet_base/3rd/skynet/", project.runtime.skynet_root)
+        assert.are.equal("./;../custom_layer/;../skynet_base/", pvalues.layer_roots)
+        assert.matches("%.%./custom_layer/src/lualib/%?%.lua", pvalues.lua_path)
+        assert.is_nil(pvalues.lua_path:find("../custom_layer/src/lualib/base/", 1, true))
+        assert.is_truthy(pvalues.lua_path:find("../skynet_base/src/lualib/base/?.lua", 1, true))
 
         local base, bvalues = from_layout()
         assert.are.equal("./", base.runtime.base_root)
@@ -212,8 +212,8 @@ describe("config.loader", function()
         assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:0" end, "cluster.peers.center")
         assert_build_error(function(common) common.cluster.peers.center = "127.0.0.1:70000" end, "cluster.peers.center")
         assert_build_error(function(common)
-            common.cluster.exposed[".gateway"].commands.update = "yes"
-        end, "cluster.exposed.%.gateway.commands.update")
+            common.cluster.exposed[".entry"].commands.update = "yes"
+        end, "cluster.exposed.%.entry.commands.update")
     end)
 
     it("mongo_database_env 仅读取 MONGO_ROOT_PASSWORD_FILE 并去掉末尾换行", function()

@@ -1,6 +1,6 @@
-# 服务生命周期、应用端点与节点内 RPC
+# 服务生命周期与节点内 RPC
 
-本手册说明如何启动节点、编写标准 Skynet 服务与业务应用 Actor、发起节点内 RPC 及避免并发重入坑。
+本手册说明如何启动独立节点、编写标准 Skynet 服务、使用框架错误码、发起节点内 RPC 及避免并发重入坑。
 
 ## 能力与源码入口
 
@@ -16,11 +16,11 @@
 
 ## 一、如何写一个标准 Skynet 服务
 
-模板通过 [src/service/init.lua](../src/service/init.lua) 托管所有服务启动与派发，不需要手写 `skynet.start` / `skynet.dispatch`：
+底座通过 [src/service/init.lua](../src/service/init.lua) 托管所有服务启动与派发，不需要手写 `skynet.start` / `skynet.dispatch`：
 
 1. 在 `src/service/<service_name>/init.lua` 返回一个 `class()`，确保 `ctor` 声明全部实例字段。
-2. 声明 `commands = { cmd = true, ... }` 布尔白名单；未在白名单的命令会被框架直接拒绝并返回 `error_code.invalid_command`。
-3. 关服期间框架默认拒绝新业务；若仍需受理收尾或协调命令（如 App Center 的 `directory` 心跳和 `register`），在 `closing_commands` 中显式放行。
+2. 声明 `commands = { cmd = true, ... }` 布尔白名单；未在白名单的命令会被框架直接拒绝并返回 `base_error.invalid_command`。
+3. 关服期间框架默认拒绝新业务；若仍需受理收尾或协调命令，在 `closing_commands` 中显式放行。
 4. 对外命令方法的**第一个参数永远是 `context`**（`{ source, session }`），随后才是业务参数。
 5. 实现可选生命周期方法：
    - `init(params)`：由 `node:launch` 同步调用，完成后服务进入 `ready` 状态。
@@ -29,9 +29,10 @@
 
 ---
 
-## 二、业务应用端点
+## 二、底座框架错误码约定
 
-`skynet_agent` 平台的 `platform.app_host`、`.app_endpoint` 与业务应用 Actor 契约维护在 [平台扩展层说明](../../platform_sdk/README.md)。
+- [base_error.lua](../src/lualib/base/base_error.lua) 仅冻结底座直接使用的 4 个具体数值：`succ = 1`、`call_fail = 17`、`timeout = 18`、`invalid_command = 19`；未来如底座新增框架码，统一取 `900–999` 段，不侵占上层业务错误码段。
+- 上层项目自行维护业务错误码枚举，并复用上述 4 个框架码数值。
 
 ---
 
@@ -40,8 +41,8 @@
 - **统一用 `require("rpc")`，不要裸用 `skynet.call`**：
   - `rpc.call`：默认 300 ticks（3 秒）超时，适合常规调用；
   - `rpc.call_timeout`：嵌套调用时内层超时须小于外层，给上游留出返回业务错误的时间；
-  - `rpc.call_no_timeout`：仅用于 `init`、`drain` 或不可中途丢弃的持久化写库；
+  - `rpc.call_no_timeout`：仅用于 `init`、优雅排空或不可中途丢弃的持久化写库；
   - `rpc.send`：异步单向投递，返回成功只代表进入 Skynet 队列。
-- **总是检查返回值首位的错误码**（底座框架码来自 [base_error.lua](../src/lualib/base/base_error.lua)，业务项目可扩展自身错误码），失败分支必须用 `log.failure` 记录关键方法与标识。
-- **防协程重入**：每次 `rpc.call*`、`skynet.sleep`、socket 读写都会让出协程；对同一业务主键（同一用户、应用或租约）的写操作必须用 `skynet.queue` 串行化，并用 Lua 5.5 `<close>` 守卫保证异常时释放锁计数或资源。
+- **总是检查返回值首位的错误码**（成功为 `base_error.succ`），失败分支必须用 `log.failure` 记录关键方法与标识。
+- **防协程重入**：每次 `rpc.call*`、`skynet.sleep`、socket 读写都会让出协程；对同一业务主键的写操作必须用 `skynet.queue` 串行化，并用 Lua 5.5 `<close>` 守卫保证异常时释放锁计数或资源。
 - **控制文件约定**：`node.init` 就绪后写 `<control_dir>/skynet-ready`，轮询 `<control_dir>/skynet-stop` 触发优雅关服，轮询 `<control_dir>/skynet-hotfix` 触发热修。

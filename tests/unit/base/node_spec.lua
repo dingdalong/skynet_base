@@ -358,13 +358,13 @@ describe("node", function()
 
     it("按请求文件热修并回显请求编号，收到关服文件后结束轮询", function()
         start()
-        files["/ctrl/skynet-hotfix"] = "token-1\nsrc/service/a.lua\n../server_template/src/lualib/b.lua\n"
+        files["/ctrl/skynet-hotfix"] = "token-1\nsrc/service/a.lua\n../skynet_base/src/lualib/b.lua\n"
         local loop = coroutine.create(forks[1])
         assert.is_true(coroutine.resume(loop))
-        assert.same({ "src/service/a.lua", "../server_template/src/lualib/b.lua" }, watcher.requested)
+        assert.same({ "src/service/a.lua", "../skynet_base/src/lualib/b.lua" }, watcher.requested)
         assert.is_nil(files["/ctrl/skynet-hotfix"])
         assert.is_nil(files["/ctrl/skynet-hotfix-result.tmp"])
-        assert.are.equal("token-1\nok\n已生效 files=src/service/a.lua,../server_template/src/lualib/b.lua\n",
+        assert.are.equal("token-1\nok\n已生效 files=src/service/a.lua,../skynet_base/src/lualib/b.lua\n",
             files["/ctrl/skynet-hotfix-result"])
         files["/ctrl/skynet-stop"] = ""
         assert.is_true(coroutine.resume(loop))

@@ -1,0 +1,32 @@
+{
+    "runtime.version": "Lua 5.5",
+    "runtime.path": [
+        "?.lua",
+        "?/init.lua",
+        "?/?.lua"
+    ],
+    "workspace.library": [
+        "src/lualib",
+        "src/lualib/base",
+        "src/service",
+        "3rd/lua-protobuf",
+        "${3rd}/skynet/library",
+        "${3rd}/busted/library",
+        "${3rd}/luassert/library",
+        "${3rd}/lfs/library"
+    ],
+    "workspace.checkThirdParty": "Apply",
+    "workspace.ignoreDir": [
+        ".vscode",
+        "bin",
+        "build",
+        "luaclib"
+    ],
+    "diagnostics.neededFileStatus": {
+        "codestyle-check": "Any"
+    },
+    "diagnostics.globals": [
+        "lfs",
+        "SERVICE_NAME"
+    ]
+}

@@ -1,13 +1,13 @@
 FROM debian:13 AS build-tools
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev libreadline-dev \
     && rm -rf /var/lib/apt/lists/*
-WORKDIR /opt/skynet/server/server_template
+WORKDIR /opt/skynet/server/skynet_base
 
 FROM build-tools AS build
-COPY server/server_template/toolchain.mk ./toolchain.mk
-COPY server/server_template/3rd ./3rd
-COPY server/server_template/native ./native
-COPY server/server_template/deploy/build-luaposix.sh ./deploy/build-luaposix.sh
+COPY toolchain.mk ./toolchain.mk
+COPY 3rd ./3rd
+COPY native ./native
+COPY deploy/build-luaposix.sh ./deploy/build-luaposix.sh
 RUN make -f toolchain.mk build
 RUN --network=none sh deploy/build-luaposix.sh \
     && cp -R /opt/posix/posix ./luaclib/posix
@@ -15,23 +15,23 @@ RUN --network=none sh deploy/build-luaposix.sh \
 FROM debian:13 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-WORKDIR /opt/skynet/server/server_template
-COPY --from=build /opt/skynet/server/server_template/3rd/skynet/skynet ./3rd/skynet/skynet
-COPY --from=build /opt/skynet/server/server_template/3rd/skynet/cservice ./3rd/skynet/cservice
-COPY --from=build /opt/skynet/server/server_template/3rd/skynet/luaclib ./3rd/skynet/luaclib
-COPY --from=build /opt/skynet/server/server_template/luaclib ./luaclib
-COPY --from=build /opt/skynet/server/server_template/bin ./bin
-COPY server/server_template/3rd/skynet/lualib ./3rd/skynet/lualib
-COPY server/server_template/3rd/skynet/service ./3rd/skynet/service
-COPY server/server_template/3rd/lua-protobuf/*.lua ./3rd/lua-protobuf/
-COPY server/server_template/3rd/luaposix/LICENSE /usr/share/doc/luaposix/copyright
-COPY server/server_template/etc/config.path server/server_template/etc/export_path.lua ./etc/
-COPY server/server_template/src/lualib ./src/lualib
-COPY server/server_template/src/clusteragent.lua server/server_template/src/clustersender.lua ./src/
-COPY server/server_template/src/service/init.lua ./src/service/init.lua
-COPY server/server_template/src/service/database ./src/service/database
-COPY server/server_template/deploy/check_modules.lua server/server_template/deploy/stamp-version.sh ./deploy/
-ENTRYPOINT ["../server_template/3rd/skynet/skynet"]
+WORKDIR /opt/skynet/server/skynet_base
+COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/skynet ./3rd/skynet/skynet
+COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/cservice ./3rd/skynet/cservice
+COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/luaclib ./3rd/skynet/luaclib
+COPY --from=build /opt/skynet/server/skynet_base/luaclib ./luaclib
+COPY --from=build /opt/skynet/server/skynet_base/bin ./bin
+COPY 3rd/skynet/lualib ./3rd/skynet/lualib
+COPY 3rd/skynet/service ./3rd/skynet/service
+COPY 3rd/lua-protobuf/*.lua ./3rd/lua-protobuf/
+COPY 3rd/luaposix/LICENSE /usr/share/doc/luaposix/copyright
+COPY etc/config.path etc/export_path.lua ./etc/
+COPY src/lualib ./src/lualib
+COPY src/clusteragent.lua src/clustersender.lua ./src/
+COPY src/service/init.lua ./src/service/init.lua
+COPY src/service/database ./src/service/database
+COPY deploy/check_modules.lua deploy/stamp-version.sh ./deploy/
+ENTRYPOINT ["../skynet_base/3rd/skynet/skynet"]
 
 FROM build-tools AS dev-tools
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -45,15 +45,15 @@ COPY --from=build /opt/skynet /opt/skynet
 RUN curl -fsSL https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.gz \
     | tar xz -C /tmp \
     && cd /tmp/luarocks-3.13.0 \
-    && lua_dir=/opt/skynet/server/server_template/3rd/skynet/3rd/lua \
+    && lua_dir=/opt/skynet/server/skynet_base/3rd/skynet/3rd/lua \
     && ./configure --lua-version=5.5 --with-lua-bin="$lua_dir" --with-lua-include="$lua_dir" \
     && make install \
     && luarocks install busted 2.3.0-1 \
     && rm -rf /tmp/luarocks-3.13.0
-COPY server/server_template/etc ./etc
-COPY server/server_template/src ./src
-COPY server/server_template/deploy ./deploy
-COPY server/server_template/tests ./tests
+COPY etc ./etc
+COPY src ./src
+COPY deploy ./deploy
+COPY tests ./tests
 
 FROM dev-tools AS formatter
 # 安装层不继承任何仓库源码，最后才从 build 取 Lua 和格式化脚本的 C 模块。
@@ -70,8 +70,8 @@ RUN case "$TARGETARCH" in \
     && printf '%s  %s\n' "$checksum" /tmp/luals.tar.gz | sha256sum -c - \
     && mkdir /opt/luals && tar -xzf /tmp/luals.tar.gz -C /opt/luals \
     && rm /tmp/luals.tar.gz
-COPY --from=build /opt/skynet/server/server_template/bin/lua /usr/local/bin/lua
-COPY --from=build /opt/skynet/server/server_template/luaclib/cjson.so \
-    /opt/skynet/server/server_template/luaclib/lfs.so ./luaclib/
+COPY --from=build /opt/skynet/server/skynet_base/bin/lua /usr/local/bin/lua
+COPY --from=build /opt/skynet/server/skynet_base/luaclib/cjson.so \
+    /opt/skynet/server/skynet_base/luaclib/lfs.so ./luaclib/
 ENV PATH="/opt/luals/bin:${PATH}" \
-    LUA_CPATH="/opt/skynet/server/server_template/luaclib/?.so;;"
+    LUA_CPATH="/opt/skynet/server/skynet_base/luaclib/?.so;;"

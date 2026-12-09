@@ -1,0 +1,37 @@
+# Skynet Base 通用运行经验
+
+下一编号：SB-005
+
+本文件仅记录纯 Skynet / Lua 运行时、Cluster 通信与通用 K8s 网络层面的隐蔽踩坑；业务层经验留在各上层业务仓库中。
+
+<a id="sb-001"></a>
+
+### SB-001 Skynet Cluster 大小包并发发送须统一经 `socket.lwrite = socket.write` 保序
+
+Skynet 默认将大包拆帧走 `lwrite` 低优先级队列、小包走 `write` 高优先级队列，同一集群连接上大小包交错发送时会在底层乱序抵达。底座在 `clusteragent` 与 `clustersender` 启动时统一将 `socket.lwrite = socket.write` 强制走同一写队列，并在单测中验证大小包并发发送顺序一致。 [clusteragent.lua](src/clusteragent.lua)、[clustersender.lua](src/clustersender.lua)、[cluster_order_spec.lua](tests/unit/cluster_order_spec.lua)
+
+Verified · Seen: 1× (2026-12-08)
+
+<a id="sb-002"></a>
+
+### SB-002 Skynet `clustersender` 关闭断连对端前须先 `socket.shutdown`
+
+K8s Pod 被强杀后 Linux `conntrack` 不一定发 TCP RST，旧连接会停留在 `ESTABLISHED` 且滞留未确认发送缓冲；Skynet `socket.close` 在发送缓冲非空时不会触发 `SKYNET_SOCKET_TYPE_CLOSE`，导致 `changenode` 死锁。须在 `clustersender` 中包装 `socket.close` 先调用 `socket.shutdown` 走 `force_close`，并用单测与容器强杀重建验证。 [clustersender.lua](src/clustersender.lua)、[cluster_order_spec.lua](tests/unit/cluster_order_spec.lua)
+
+Verified · Seen: 1× (2026-12-08)
+
+<a id="sb-003"></a>
+
+### SB-003 K8s ClusterIP 0-endpoint 会令 `conntrack` 卡死 `connect()`，须限集群建连超时
+
+K8s Service 暂无后端时首包 `SYN` 会生成未 DNAT 的 `conntrack` 条目，`kube-proxy` 返回的 `ICMP Port Unreachable` 在 Linux `SYN_SENT` 阶段属软错误，后续重试复用同一五元组跳过 `nat/PREROUTING` 卡死约 127 秒。`clustersender` 须对 `socket.open` 加有界超时（超时调 `driver.shutdown` 换源端口重试），并在集群部署侧为关键内部 Service 开启 `publishNotReadyAddresses: true`。 [clustersender.lua](src/clustersender.lua)、[cluster_order_spec.lua](tests/unit/cluster_order_spec.lua)
+
+Verified · Seen: 1× (2026-12-08)
+
+<a id="sb-004"></a>
+
+### SB-004 禁止在 Skynet 服务中对子进程管道调用 `skynet.socket.bind(fd)`
+
+Skynet `socket_server.c` 的 `bind_socket` 将 fd 标为 `SOCKET_TYPE_BIND` 以跳过 `force_close` 里的 `close(fd)`，但管道收到 EOF 时 `forward_message_tcp` 调用 `close_read` 会把类型改写为 `SOCKET_TYPE_HALFCLOSE_READ`，后续 `socket.close(sid)` 触发 `force_close` 仍会执行 `close(s->fd)`；此时若 Lua 再调用 `unistd.close(fd)` 就会双关并误杀并发连接（报 `close socket:: Bad file descriptor` / `invalid socket` / 对端 `SIGPIPE` 141），而不调用又会在纯 `EPOLLHUP` 路径泄漏 fd。Skynet 内读取外部子进程管道须设为 `O_NONBLOCK` 直接用 `unistd.read` 配合 `skynet.sleep(1)` 排空，并由 `<close>` 守卫单次关闭。 [helpers-native-and-testing.md](docs/helpers-native-and-testing.md)
+
+Verified · Seen: 1× (2026-12-09)
