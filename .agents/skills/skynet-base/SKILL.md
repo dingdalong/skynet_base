@@ -20,7 +20,7 @@ metadata:
 | 接入 `config.loader` 环境变量校验、通过 `.database` 读写或继承 `database.base` 建索引 | [config-and-database.md](../../../docs/config-and-database.md) |
 | 配置必填 `cluster.auth`（`"none"` / `"allowlist"`）、跨节点保序与断连重连 | [network.md](../../../docs/network.md) |
 | `helper/*`（加密/哈希/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、`testkit/*` 与 `project.mk` | [helpers-native-and-testing.md](../../../docs/helpers-native-and-testing.md) |
-| 底座镜像分层、独立接入步骤、构建期校验、排障与 Submodule 防分叉纪律 | [README.md](../../../README.md) |
+| 底座预制环境镜像、离线导出/导入、独立接入、构建期校验、排障与 Submodule 防分叉纪律 | [README.md](../../../README.md) |
 | 新建业务仓库、搭建三层领域中间层（`*_sdk`）或两层节点起手骨架 | [examples/minimal/README.md](../../../examples/minimal/README.md) |
 
 ## 2. 放业务仓、增强旧模块、还是进 `skynet-base`？

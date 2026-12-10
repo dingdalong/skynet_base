@@ -3,6 +3,7 @@ set -eu
 
 # 统一封装 docker buildx build：支持按配置透传可选代理（默认 auto，支持 off / system / <URL>），
 # 无需开启 TUN 即可在构建阶段使用本机或指定代理加速海外包下载。
+# 支持 OFFLINE=1（自动关闭代理并强制 --network=none）、BUILD_NETWORK 与 BUILD_PLATFORM。
 # 上层项目可通过 BUILD_EXTRA_NO_PROXY 追加私有仓库等免代理地址。
 
 rewrite_loopback() {
@@ -27,7 +28,20 @@ read_macos_proxy() {
     '
 }
 
-mode="${BUILD_PROXY:-auto}"
+offline="${OFFLINE:-0}"
+build_network="${BUILD_NETWORK:-}"
+build_platform="${BUILD_PLATFORM:-}"
+case "$offline" in
+    1|true|TRUE|yes|YES)
+        mode="off"
+        if [ -z "$build_network" ]; then
+            build_network="none"
+        fi
+        ;;
+    *)
+        mode="${BUILD_PROXY:-auto}"
+        ;;
+esac
 http_p=""
 https_p=""
 no_p="${NO_PROXY:-${no_proxy:-}}"
@@ -89,6 +103,13 @@ if [ -n "$http_p" ] || [ -n "$https_p" ]; then
     if [ "$extra_host" = "1" ]; then
         set -- --add-host=host.docker.internal:host-gateway "$@"
     fi
+fi
+
+if [ -n "$build_network" ]; then
+    set -- --network="$build_network" "$@"
+fi
+if [ -n "$build_platform" ]; then
+    set -- --platform="$build_platform" "$@"
 fi
 
 exec docker buildx build "$@"

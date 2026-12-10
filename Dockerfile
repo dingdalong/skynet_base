@@ -1,6 +1,7 @@
 FROM debian:13 AS build-tools
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev libreadline-dev \
     && rm -rf /var/lib/apt/lists/*
+LABEL org.opencontainers.image.source="https://github.com/dingdalong/skynet_base"
 WORKDIR /opt/skynet/server/skynet_base
 
 FROM build-tools AS build
@@ -15,6 +16,7 @@ RUN --network=none sh deploy/build-luaposix.sh \
 FROM debian:13 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+LABEL org.opencontainers.image.source="https://github.com/dingdalong/skynet_base"
 WORKDIR /opt/skynet/server/skynet_base
 COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/skynet ./3rd/skynet/skynet
 COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/cservice ./3rd/skynet/cservice
@@ -39,7 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 FROM dev-tools AS dev
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    jq netcat-openbsd openssl unzip \
+    jq netcat-openbsd openssl python3 unzip \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/skynet /opt/skynet
 RUN curl -fsSL https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.gz \
@@ -55,6 +57,7 @@ COPY src ./src
 COPY deploy ./deploy
 COPY tests ./tests
 COPY examples ./examples
+ENV PATH="/opt/skynet/server/skynet_base/bin:/opt/skynet/server/skynet_base/3rd/skynet:${PATH}"
 
 FROM dev-tools AS formatter
 # 安装层不继承任何仓库源码，最后才从 build 取 Lua 和格式化脚本的 C 模块。

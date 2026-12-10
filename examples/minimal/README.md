@@ -17,7 +17,7 @@
 2. **挂载 `skynet_base` 子模块并钉在稳定 tag**：
    ```sh
    git submodule add https://github.com/dingdalong/skynet_base.git server/skynet_base
-   git -C server/skynet_base checkout <最新稳定 tag，如 v0.1.4>
+   git -C server/skynet_base checkout <最新稳定 tag>
    git submodule update --init --recursive
    ```
 3. **复制起手骨架与编辑器规则到新仓根目录**：

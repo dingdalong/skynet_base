@@ -37,20 +37,33 @@ flowchart LR
     RUNTIME --> LAYER["可选上层扩展镜像 / 业务节点镜像"]
 ```
 
-| 镜像目标 | 本地镜像名 | 用途 |
+| 镜像目标 | 镜像名模板 | 用途 |
 | --- | --- | --- |
-| `build` | `skynet-base-build:local` | 编译 Skynet、Lua 5.5、luaposix 与 `skynet_crypto.so`；派生项目编译自有 `.so` 时的编译基镜像 |
-| `runtime` | `skynet-base-runtime:local` | 独立节点（或上层定制 SDK 镜像）的运行底座 |
-| `dev` | `skynet-base-dev:local` | 携带 Busted 等测试依赖，用于底座与各派生项目的离线单元测试与集成测试 |
-| `formatter` | `skynet-base-formatter:local` | 统一提供 LuaLS 与 `clang-format` 格式化检查 |
+| `build` | `[<仓库>/]skynet-base-build:<tag>` | 编译 Skynet、Lua 5.5、luaposix 与 `skynet_crypto.so`；派生项目编译自有 `.so` 时的编译基镜像 |
+| `runtime` | `[<仓库>/]skynet-base-runtime:<tag>` | 独立节点（或上层领域环境/SDK 镜像）的运行底座 |
+| `dev` | `[<仓库>/]skynet-base-dev:<tag>` | 携带 Busted、`jq`、`openssl`、`python3` 等开发测试依赖，用于底座与各派生项目的离线单测、集成测试与容器开发终端 |
+| `formatter` | `[<仓库>/]skynet-base-formatter:<tag>` | 统一提供 LuaLS 与 `clang-format` 格式化检查 |
 
 ```bash
-make images           # 构建 build / runtime 基础镜像
-make dev-image        # 构建开发测试镜像
-make formatter-image  # 构建格式化镜像
+make images           # 准备 build / runtime 预制环境镜像（干净 tag 本机自动复用，跨项目共享）
+make dev-image        # 准备开发测试环境镜像
+make formatter-image  # 准备代码格式化镜像
+make export-env       # 将 4 个环境镜像去重打包为离线归档（ENV_ARCHIVE / EXPORT_PLATFORM 可选）
+make import-env       # 在无网内网导入离线环境归档
+make dev-shell        # 以离线 dev 容器打开交互式开发终端（--network none）
 ```
 
-> `deploy/docker-build.sh` 支持通过 `BUILD_PROXY`（默认 `auto`，支持 `off` / `system` / `<URL>`）按需透传构建代理，并支持上层通过 `BUILD_EXTRA_NO_PROXY` 追加私仓等免代理地址。
+预制镜像解析与离线切换统一由 [deploy/env-images.sh](deploy/env-images.sh) 驱动，支持以下环境变量：
+
+| 变量 | 可用值 | 说明 |
+| --- | --- | --- |
+| `BASE_IMAGE_MODE` | `auto`（默认）、`local`、`pull`、`prebuilt` | `auto` 在底座处于干净 tag 时优先复用本机镜像（缺失时配了仓库则拉取、未配则本地编一次按 tag 缓存）；底座有本地改动或未打 tag 时自动回退 `:local` 源码编译 |
+| `BASE_IMAGE_REGISTRY` | 空（默认）或仓库前缀（如 `harbor.internal/skynet`） | 为空时仅走本机缓存/本地编；配置后支持按 tag 从指定私仓或远程仓拉取 |
+| `BASE_IMAGE_TAG` | 空（自动取干净 Git tag 或 `local`）或指定版本 | 显式覆盖底座镜像版本标签 |
+| `OFFLINE` | `0`（默认）、`1` | 开启后强制 `BASE_IMAGE_MODE=prebuilt`、关闭构建代理并对业务构建追加 `--network=none` |
+| `BUILD_PROXY` | `auto`（默认）、`off`、`system`、`<URL>` | `deploy/docker-build.sh` 构建代理模式，可配合 `BUILD_EXTRA_NO_PROXY` 追加免代理地址 |
+| `BUILD_NETWORK` | 空（默认）、`none` | 强制给 `docker buildx build` 传入 `--network=<值>`，兜底业务镜像零联网构建 |
+| `EXPORT_PLATFORM` | 空（默认本机架构）或目标架构（如 `linux/amd64`） | `export-env` 按目标架构导出离线归档并记录在 `.manifest.txt` 中 |
 
 ---
 
@@ -77,6 +90,7 @@ make formatter-image  # 构建格式化镜像
 
 | 脚本 | 作用 |
 | --- | --- |
+| `deploy/env-images.sh` | 解析底座预制环境镜像（`auto`/`local`/`pull`/`prebuilt`）、跨项目按 tag 复用及离线导出/导入 |
 | `deploy/check-submodules.sh` | 校验 `3rd/*` 子模块源码齐全 |
 | `../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua` | 校验业务层、中间层与底座之间无同名 Lua 模块冲突 |
 | `sh ../skynet_base/deploy/stamp-version.sh VERSION` | 校验 `VERSION` 为 `X.Y.Z` 并追加镜像内容 12 位摘要 |

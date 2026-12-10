@@ -1,8 +1,12 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
+export BASE_IMAGE_MODE BASE_IMAGE_REGISTRY BASE_IMAGE_TAG BASE_IMAGE_PULL_ALWAYS OFFLINE BUILD_NETWORK BUILD_PLATFORM
+
 REPOSITORY ?= $(abspath ../..)
 BASE_DIR ?= $(abspath ../skynet_base)
+ENV_IMAGE_ENV := BASE_IMAGE_MODE="$(BASE_IMAGE_MODE)" BASE_IMAGE_REGISTRY="$(BASE_IMAGE_REGISTRY)" BASE_IMAGE_TAG="$(BASE_IMAGE_TAG)" BASE_IMAGE_PULL_ALWAYS="$(BASE_IMAGE_PULL_ALWAYS)" OFFLINE="$(OFFLINE)" BUILD_PLATFORM="$(BUILD_PLATFORM)"
+BASE_DEV_IMAGE ?= $(shell $(ENV_IMAGE_ENV) sh "$(BASE_DIR)/deploy/env-images.sh" image dev)
 DOCKER_BUILD ?= sh $(BASE_DIR)/deploy/docker-build.sh
 DEV_RUN := docker run --rm --init
 PROJECT_NAME ?= $(notdir $(CURDIR))
@@ -10,6 +14,8 @@ DOCKERFILE ?= server/$(PROJECT_NAME)/Dockerfile
 DEV_IMAGE ?= skynet-$(PROJECT_NAME)-dev:local
 DEV_IMAGE_DEPS ?= base-build-image base-dev-image
 TEST_DEV_IMAGE_DEP ?= dev-image
+DEV_BUILD_ARGS ?= --build-arg BASE_DEV_IMAGE="$(BASE_DEV_IMAGE)"
+DEV_BUILD_NETWORK ?= none
 EXTRA_TEST_PATHS ?=
 POST_TEST_CMD ?=
 
@@ -26,7 +32,7 @@ base-dev-image:
 	@$(MAKE) -C "$(BASE_DIR)" dev-image
 
 dev-image: $(DEV_IMAGE_DEPS)
-	@cd "$(REPOSITORY)" && $(DOCKER_BUILD) --load -f "$(DOCKERFILE)" --target dev -t "$(DEV_IMAGE)" .
+	@cd "$(REPOSITORY)" && BUILD_NETWORK="$(DEV_BUILD_NETWORK)" $(DOCKER_BUILD) --load $(DEV_BUILD_ARGS) -f "$(DOCKERFILE)" --target dev -t "$(DEV_IMAGE)" .
 
 test: $(TEST_DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh -eu -c ' \

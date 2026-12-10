@@ -13,7 +13,7 @@
 | 读取镜像盖章后的发布号 | `require("helper.node_version").read` | [node_version.lua](../src/lualib/helper/node_version.lua) |
 | 共享原生加密 C 模块 | `skynet_crypto` | [crypto.c](../native/crypto.c) |
 | 唯一路径真源与测试路径展开 | `etc/config.path`、`etc/export_path.lua` | [config.path](../etc/config.path) · [export_path.lua](../etc/export_path.lua) |
-| 构建期校验与运维脚本 | `check_modules`、`stamp-version`、`check-submodules`、`console` | [check_modules.lua](../deploy/check_modules.lua) · [stamp-version.sh](../deploy/stamp-version.sh) · [check-submodules.sh](../deploy/check-submodules.sh) · [console.sh](../deploy/console.sh) |
+| 构建期校验与环境脚本 | `env-images`、`check_modules`、`stamp-version`、`check-submodules`、`console` | [env-images.sh](../deploy/env-images.sh) · [check_modules.lua](../deploy/check_modules.lua) · [stamp-version.sh](../deploy/stamp-version.sh) · [check-submodules.sh](../deploy/check-submodules.sh) · [console.sh](../deploy/console.sh) |
 | 离线单测打桩与基础集成断言 | `testkit.modules`、`testkit.support` | [modules.lua](../tests/testkit/modules.lua) · [support.lua](../tests/testkit/support.lua) |
 | 派生项目统一单测 Make 模板 | `include ../skynet_base/project.mk` | [project.mk](../project.mk) |
 
@@ -33,7 +33,7 @@
 
 ## 二、测试脚手架与 `project.mk` 接入
 
-- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标；可用覆写变量为 `REPOSITORY`、`BASE_DIR`、`PROJECT_NAME`、`DOCKERFILE`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
+- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标（默认 `DEV_BUILD_NETWORK=none` 兜底零联网构建）；可用覆写变量为 `REPOSITORY`、`BASE_DIR`、`BASE_DEV_IMAGE`、`PROJECT_NAME`、`DOCKERFILE`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`DEV_BUILD_ARGS`、`DEV_BUILD_NETWORK`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
 - **模块隔离打桩**：离线单元测试统一用 `testkit.modules` 的 `Scope.new(overrides)`（值为 `false` 表示清空缓存强制重载被测模块），并在 `after_each` 或 `finally` 调用 `scope:restore()`，避免测试间互相污染 `package.loaded`。
 - **底座自身验证命令**：
   - `make check`：一键执行底座完整门禁（纯净度与文档检查、镜像构建、单测、6 项集成冒烟、最小起手骨架验证与格式检查，与 CI 一致）。
