@@ -36,6 +36,7 @@ metadata:
 - **类与注释**：有状态对象用 `class()` 并在 `ctor` 声明全部字段（未初始化写 `nil`），顶部补完整 `---@class` / `---@field` / `---@param` / `---@return`。
 - **通信、管道与信号**：节点内统一 `rpc.call*`/`rpc.send`；协程让出防重入用 `skynet.queue` + `<close>` 守卫；严禁在 Skynet 内对子进程管道调用 `skynet.socket.bind`（[SB-004](../../../LESSONS.md#sb-004)）；注册进程级信号须保留 Skynet 既有处理（如 `SIGHUP`）。
 - **热更新**：仅用于兼容缺陷修复，长期对象须方法与数据分离、不得缓存方法函数（详见 [热更新编码规范](../../../docs/patterns.md#五热更新编码规范)）。
+- **预制环境与零联网构建**：跨项目通用的编译与运行工具链沉淀在底座 `Dockerfile`（经 [deploy/env-images.sh](../../../deploy/env-images.sh) 按干净 tag 本机复用并支持 `export-env` / `import-env` / `OFFLINE=1`）；项目专属外网下载（`apt-get` / `curl` / `npm` 等）须沉入各业务仓的领域环境层，业务节点镜像构建统一强制 `--network=none`。
 - **底座纯净度**：`skynet-base` 必须能以自身目录为 Docker 构建上下文独立构建与测试，零外链指向外部仓库。
 
 ## 4. 改动底座后的同步与验收义务
