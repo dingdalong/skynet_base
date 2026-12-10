@@ -10,6 +10,7 @@ from pathlib import Path
 SELF_PATH = Path(__file__).resolve()
 BASE_ROOT = SELF_PATH.parents[4]
 DOCS_DIR = BASE_ROOT / "docs"
+EXAMPLES_DIR = BASE_ROOT / "examples"
 README_DOC = BASE_ROOT / "README.md"
 LESSONS_DOC = BASE_ROOT / "LESSONS.md"
 SKILL_DOC = SELF_PATH.parents[1] / "SKILL.md"
@@ -336,6 +337,11 @@ def main() -> int:
         for path in lua_files + native_files + testkit_files:
             if path.resolve() not in doc_targets:
                 errors.append(f"docs/*.md 未登记底座模块: {rel_str(path)}")
+
+        if EXAMPLES_DIR.is_dir():
+            for example_doc in sorted(EXAMPLES_DIR.rglob("*.md")):
+                check_trailing_newline(example_doc, errors)
+                check_links(example_doc, anchor_cache, errors)
 
         lesson_count = check_lessons(anchor_cache, errors)
         scanned_files, scanned_lua = check_purity_and_redlines(errors)

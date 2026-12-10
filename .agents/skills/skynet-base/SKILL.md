@@ -21,13 +21,14 @@ metadata:
 | 配置必填 `cluster.auth`（`"none"` / `"allowlist"`）、跨节点保序与断连重连 | [network.md](../../../docs/network.md) |
 | `helper/*`（加密/哈希/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、`testkit/*` 与 `project.mk` | [helpers-native-and-testing.md](../../../docs/helpers-native-and-testing.md) |
 | 底座镜像分层、独立接入步骤、构建期校验、排障与 Submodule 防分叉纪律 | [README.md](../../../README.md) |
+| 新建业务仓库、搭建三层领域中间层（`*_sdk`）或两层节点起手骨架 | [examples/minimal/README.md](../../../examples/minimal/README.md) |
 
 ## 2. 放业务仓、增强旧模块、还是进 `skynet-base`？
 
 1. **底座已有现成或同类能力**：直接复用；若只差小参数/小行为且不引入任何单业务假设，**优先兼容增强底座模块并补单测**，不要在业务仓另写一套。
 2. **纯 Lua 标准库缺口**（极稳定、零业务语义，如 `table.*` / `string.*`）：放入 `src/lualib/luaext/<stdlib>.lua` 并在 `preload.lua` 预加载（接受不可热修代价）。
 3. **跨多个独立项目通用的 Skynet 基础设施**（配置校验器、集群保序、加密、Protobuf、测试脚手架等）：放入 `src/lualib/` 对应子目录。
-4. **任何夹带特定业务领域、平台协议或单一产品部署约定的代码**：严禁放入 `skynet-base`，必须留在对应业务仓或业务中间层。
+4. **任何夹带特定业务领域、平台协议或单一产品部署约定的代码**（包括领域框架或行业模板）：严禁放入 `skynet-base`，必须留在对应业务仓的领域中间层（`*_sdk`）或业务节点中；仅待出现第二个同类项目需长期同步复用时，再将该领域层抽为独立仓。
 
 ## 3. 核心红线（写代码和审查必核）
 

@@ -1,0 +1,2 @@
+thread = 2
+include "../../domain_sdk/etc/config.path"

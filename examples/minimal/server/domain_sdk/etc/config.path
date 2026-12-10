@@ -1,0 +1,7 @@
+root = root or "./"
+base_root = base_root or "../skynet_base/"
+if extra_layers == nil then
+    extra_layers = "../domain_sdk/"
+end
+
+include "../../skynet_base/etc/config.path"

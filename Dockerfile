@@ -54,6 +54,7 @@ COPY etc ./etc
 COPY src ./src
 COPY deploy ./deploy
 COPY tests ./tests
+COPY examples ./examples
 
 FROM dev-tools AS formatter
 # 安装层不继承任何仓库源码，最后才从 build 取 Lua 和格式化脚本的 C 模块。

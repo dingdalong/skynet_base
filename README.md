@@ -20,6 +20,7 @@
 | [配置加载与 MongoDB 访问](docs/config-and-database.md) | 接入 `config.loader` 配置与环境变量校验、通过 `.database` 读写 MongoDB 或继承 `database.base` 建索引 |
 | [集群通信与网络层](docs/network.md) | 配置必填 `cluster.auth`（`"none"` 或 `"allowlist"`）、跨节点大小包保序、断连重连与 K8s 网络保护 |
 | [通用工具库、原生 C 扩展与测试脚手架](docs/helpers-native-and-testing.md) | 查 `helper/*`（加密/哈希/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、构建校验脚本、`testkit/*` 与 `project.mk` |
+| [最小三层起手骨架](examples/minimal/README.md) | 新建业务仓库（如游戏服/独立平台）时直接复制起步，含第 2 层领域中间层与第 3 层节点完整示例 |
 
 ---
 
@@ -55,6 +56,8 @@ make formatter-image  # 构建格式化镜像
 
 ## 三、快速接入独立节点
 
+> 推荐直接参考或复制内置的[最小三层起手骨架](examples/minimal/README.md)（含第 2 层领域中间层 `domain_sdk`、第 3 层节点 `demo_node`、单测与 `Dockerfile`，并随底座 CI 实跑验证）。
+
 以把本仓库挂载到业务仓 `server/skynet_base/` 为例：
 
 1. 在节点 `etc/config` 写入（注意 `include` 相对当前配置文件目录，`base_root` 相对运行时工作目录 `/opt/skynet/server/<节点>`）：
@@ -85,9 +88,10 @@ make formatter-image  # 构建格式化镜像
 ## 五、自检、测试与高频排障
 
 ```bash
-make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟与格式检查，与 CI 一致）
+make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟、起手骨架与格式检查，与 CI 一致）
 make test                                                          # 底座离线 Busted 单元测试
 make test-integration                                              # 底座 6 项 Skynet 真实进程集成冒烟
+make test-example                                                  # 验证最小三层起手骨架（运行冒烟与示例镜像构建）
 make check-format                                                  # 检查底座格式与换行规范
 make check-sdk                                                     # 底座文档覆盖、SB-* 经验与纯净度门禁
 ```

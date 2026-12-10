@@ -23,7 +23,7 @@ FORMAT_RUN = $(DEV_RUN) --network none --user "$$(id -u):$$(id -g)" -e HOME=/tmp
 .NOTPARALLEL:
 .PHONY: help check-submodules check-sdk build-image runtime-image images dev-image formatter-image \
 	test test-protobuf-shared test-hotfix-runtime test-service-runtime \
-	test-shutdown-runtime test-hotfix-watch test-cluster-auth test-integration \
+	test-shutdown-runtime test-hotfix-watch test-cluster-auth test-example test-integration \
 	format format-changed check-format check
 
 help:
@@ -34,6 +34,7 @@ help:
 		"  make check-sdk        校验底座纯净度、文档覆盖与 SB-* 经验库" \
 		"  make test             运行底座离线 Busted 单元测试" \
 		"  make test-integration 运行底座 6 项 Skynet 集成冒烟测试" \
+		"  make test-example     验证最小三层起手骨架（运行冒烟与示例镜像构建）" \
 		"  make check-format     检查底座源码与配置文件格式" \
 		"  make check            执行底座完整门禁（与 GitHub Actions CI 一致）"
 
@@ -57,6 +58,7 @@ dev-image: check-submodules
 formatter-image: check-submodules
 	@$(DOCKER_BUILD) --target formatter -t "$(FORMAT_IMAGE)" .
 
+RUNTIME_IMAGE_DEP ?= runtime-image
 DEV_IMAGE_DEP ?= dev-image
 
 test: $(DEV_IMAGE_DEP)
@@ -85,6 +87,22 @@ test-hotfix-watch: $(DEV_IMAGE_DEP)
 test-cluster-auth: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/cluster_auth_smoke.sh
 
+test-example: $(RUNTIME_IMAGE_DEP) $(DEV_IMAGE_DEP)
+	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/example_smoke.sh
+	@sh -eu -c ' \
+		rt_tag="skynet-base-example-demo-node:test-$$$$"; \
+		dev_tag="skynet-base-example-demo-dev:test-$$$$"; \
+		cleanup() { docker rmi -f "$$rt_tag" "$$dev_tag" >/dev/null 2>&1 || true; }; \
+		trap cleanup EXIT INT TERM; \
+		sh deploy/docker-build.sh --load -f examples/minimal/server/demo_node/Dockerfile --target demo-node -t "$$rt_tag" examples/minimal; \
+		sh deploy/docker-build.sh --load -f examples/minimal/server/demo_node/Dockerfile --target dev -t "$$dev_tag" examples/minimal; \
+		$(DEV_RUN) "$$dev_tag" sh -eu -c '\'' \
+			lpath="$$(../skynet_base/bin/lua ../skynet_base/etc/export_path.lua etc/config lua_path);./tests/?.lua;./tests/?/init.lua;../skynet_base/tests/?.lua;../skynet_base/tests/?/init.lua"; \
+			cpath="$$(../skynet_base/bin/lua ../skynet_base/etc/export_path.lua etc/config lua_cpath)"; \
+			busted --lpath="$$lpath" --cpath="$$cpath" --helper=../skynet_base/src/lualib/base/preload.lua tests/unit \
+		'\'' \
+	'
+
 test-integration: $(DEV_IMAGE_DEP)
 	@$(MAKE) DEV_IMAGE_DEP= test-protobuf-shared test-hotfix-runtime test-service-runtime test-shutdown-runtime test-hotfix-watch test-cluster-auth
 
@@ -99,4 +117,4 @@ check-format: $(FORMAT_IMAGE_DEP)
 	@$(FORMAT_RUN) bash tools/check_format.sh --root "$(BASE_ROOT)"
 
 check: check-sdk images dev-image formatter-image
-	@$(MAKE) DEV_IMAGE_DEP= FORMAT_IMAGE_DEP= test test-integration check-format
+	@$(MAKE) RUNTIME_IMAGE_DEP= DEV_IMAGE_DEP= FORMAT_IMAGE_DEP= test test-integration test-example check-format
