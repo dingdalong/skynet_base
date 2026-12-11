@@ -183,4 +183,38 @@ describe("helper.metrics", function()
 
         assert.are.equal(expected, text)
     end)
+
+    it("热更新后 Metrics.new 点调用仍绑定到已加载的最新类表而非候选表", function()
+        local Scope = require("testkit.modules")
+        local scope = Scope.new({
+            ["hotfix"] = false,
+            skynet = {
+                pack = table.pack,
+                ret = function() end,
+            },
+            ["skynet.debug"] = {
+                reg_debugcmd = function() end,
+            },
+        })
+        local ok, err = pcall(function()
+            local hotfix = require("hotfix")
+            local live_class = package.loaded["helper.metrics"]
+            local reloaded, reload_err = hotfix.reload({ "helper.metrics" }, { skip_cache_clear = true })
+            assert.is_nil(reload_err)
+            assert.is_true(reloaded)
+
+            local dot_inst = live_class.new({ service = "dot" })
+            local colon_inst = live_class:new({ service = "colon" })
+            local call_inst = live_class({ service = "call" })
+            assert.are.equal(live_class, getmetatable(dot_inst))
+            assert.are.equal(live_class, getmetatable(colon_inst))
+            assert.are.equal(live_class, getmetatable(call_inst))
+
+            dot_inst:inc("hotfix_total")
+            assert.same({ { labels = { service = "dot" }, value = 1 } }, dot_inst:export()[1].samples)
+        end)
+        scope:restore()
+        assert.is_nil(err)
+        assert.is_true(ok)
+    end)
 end)

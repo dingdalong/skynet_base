@@ -236,19 +236,29 @@ local function create_instance(cls, default_labels)
     return instance
 end
 
+---@return any
+local function current_class()
+    local loaded = package.loaded["helper.metrics"]
+    if type(loaded) == "table" then
+        return loaded
+    end
+    return Metrics
+end
+
 ---兼容 `Metrics:new(default_labels)` 与 `Metrics.new(default_labels)` 两种构造写法。
 ---@overload fun(default_labels?: table<string, string|number|boolean>): helper.Metrics
 ---@param first helper.Metrics
 ---@param second table<string, string|number|boolean>?
 ---@return helper.Metrics
 function Metrics.new(first, second)
-    if first == Metrics then
-        return create_instance(Metrics, second)
+    local cls = current_class()
+    if first == cls or first == Metrics then
+        return create_instance(cls, second)
     end
     if type(first) == "table" and rawget(first, "__index") == first and type(rawget(first, "ctor")) == "function" then
         return create_instance(first, second)
     end
-    return create_instance(Metrics, first)
+    return create_instance(cls, first)
 end
 
 ---@param target any
@@ -374,9 +384,14 @@ function Metrics.merge(exports_list)
     local merged_families = {}
     local empty_base = {}
 
+    local cls = current_class()
     for _, item in ipairs(exports_list) do
         local list = item
-        if getmetatable(item) == Metrics or (type(item) == "table" and type(item.export) == "function") then
+        if
+            getmetatable(item) == cls
+            or getmetatable(item) == Metrics
+            or (type(item) == "table" and type(item.export) == "function")
+        then
             list = item:export()
         end
         assert(type(list) == "table", "exports_list 中的每一项必须是指标族数组或 Metrics 实例")
@@ -439,7 +454,7 @@ end
 ---@return string
 function Metrics.render(families)
     assert(type(families) == "table", "families 必须是 table")
-    local normalized = Metrics.merge({ families })
+    local normalized = current_class().merge({ families })
     if #normalized == 0 then
         return ""
     end

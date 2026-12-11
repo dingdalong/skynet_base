@@ -102,6 +102,18 @@ local function strip_json_null(value, null_sentinel)
     return value
 end
 
+---@param socket table
+---@param fd integer
+local function close_unstarted_fd(socket, fd)
+    if type(socket.close_fd) == "function" then
+        local ok = pcall(socket.close_fd, fd)
+        if ok then
+            return
+        end
+    end
+    pcall(socket.close, fd)
+end
+
 ---@param status integer
 local function assert_valid_status(status)
     assert(
@@ -333,6 +345,20 @@ function HttpServer:start()
     local fd, addr, port = socket.listen(self.host, self.port)
     assert(fd, "HttpServer 监听失败")
     if self.closed then
+        close_unstarted_fd(socket, fd)
+        error("HttpServer 启动期间已关闭")
+    end
+    local started_fd, start_err = socket.start(fd, function(client_fd, remote_addr)
+        self:_on_accept(client_fd, remote_addr)
+    end)
+    if not started_fd then
+        close_unstarted_fd(socket, fd)
+        if self.closed then
+            error("HttpServer 启动期间已关闭")
+        end
+        error("HttpServer 启动监听失败: " .. tostring(start_err))
+    end
+    if self.closed then
         pcall(socket.close, fd)
         error("HttpServer 启动期间已关闭")
     end
@@ -340,15 +366,6 @@ function HttpServer:start()
     self.listen_addr = addr or self.host
     self.listen_port = port or self.port
     self.started = true
-    local started_fd, start_err = socket.start(fd, function(client_fd, remote_addr)
-        self:_on_accept(client_fd, remote_addr)
-    end)
-    if not started_fd then
-        self.listen_fd = nil
-        self.started = false
-        pcall(socket.close, fd)
-        error("HttpServer 启动监听失败: " .. tostring(start_err))
-    end
     return self.listen_fd, self.listen_addr, self.listen_port
 end
 

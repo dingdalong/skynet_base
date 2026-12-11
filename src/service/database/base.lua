@@ -62,7 +62,7 @@ local INDEX_OPTION_KEYS = {
 ---@field remove boolean? 是否删除匹配文档（与 `update` 二选一）
 ---@field upsert boolean? 未命中时是否插入
 ---@field new boolean? 是否返回更新后的文档
----@field sort table? 排序条件
+---@field sort table? 排序条件（单键 map 或有序键数组）
 ---@field fields table? 返回字段投影
 
 ---@class database.IndexSpec
@@ -168,11 +168,26 @@ end
 ---@param sort_spec table
 ---@return any
 local function encode_sort_spec(sort_spec)
+    assert(type(sort_spec) == "table", "sort 必须是 table")
     if sort_spec[1] ~= nil then
+        local count = #sort_spec
+        for key in pairs(sort_spec) do
+            assert(
+                type(key) == "number" and key % 1 == 0 and key >= 1 and key <= count,
+                "有序排序数组不能混用非数组键"
+            )
+        end
         local flat_keys = parse_ordered_key_list(sort_spec)
         return bson.encode_order(table.unpack(flat_keys))
     end
-    return sort_spec
+    local field, dir = next(sort_spec)
+    if field == nil then
+        return {}
+    end
+    -- Lua map 迭代顺序不确定，多键排序必须使用有序数组经 bson.encode_order 编码。
+    assert(next(sort_spec, field) == nil, "多键排序必须使用有序数组")
+    local flat_keys = parse_ordered_key_list({ { field, dir } })
+    return bson.encode_order(table.unpack(flat_keys))
 end
 
 ---@param tbl table

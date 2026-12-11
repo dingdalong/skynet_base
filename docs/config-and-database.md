@@ -42,8 +42,8 @@
 
 业务服务统一用 `rpc.call(".database", cmd, collection, ...)`（关键持久化用 `rpc.call_no_timeout`）调用基类命令：
 
-- 查询：`find(collection, filter, opts_or_projection?)`（支持投影表或 `{ projection, sort, skip, limit }` 选项）、`find_one(collection, filter, projection?)`、`find_page(collection, filter, after?)`（按 `_id` 游标分页，单页上限 64 条或 1 MiB，避免超大 RPC 帧）。
-- 写入与原子操作：`insert`、`replace_one`、`store_fields(collection, key, fields, opts?)`（默认 `upsert = true`，返回匹配/影响条数）、`update_fields(collection, filter, fields, opts?)`（默认 `upsert = false`，返回 `matched, modified`，适用于条件/CAS 更新）、`delete_one(collection, filter)`（校验非空 `filter` 且 `limit = 1`）、`find_and_modify(collection, opts)`（白名单校验 `query`/`sort`/`remove`/`update`/`new`/`fields`/`upsert`，并将 `bson.null` 归一化为 `nil`）；全部写入均内置 `writeConcern: { w = 1, j = true }`。
+- 查询：`find(collection, filter, opts_or_projection?)`（支持投影表或 `{ projection, sort, skip, limit }` 选项，其中 `sort` 仅接受空表、单键 map 或有序键数组，拒绝无序多键 map）、`find_one(collection, filter, projection?)`、`find_page(collection, filter, after?)`（按 `_id` 游标分页，单页上限 64 条或 1 MiB，避免超大 RPC 帧）。
+- 写入与原子操作：`insert`、`replace_one`、`store_fields(collection, key, fields, opts?)`（默认 `upsert = true`，返回匹配/影响条数）、`update_fields(collection, filter, fields, opts?)`（默认 `upsert = false`，返回 `matched, modified`，适用于条件/CAS 更新）、`delete_one(collection, filter)`（校验非空 `filter` 且 `limit = 1`）、`find_and_modify(collection, opts)`（白名单校验 `query`/`sort`/`remove`/`update`/`new`/`fields`/`upsert`，`sort` 同样拒绝无序多键 map，并将 `bson.null` 归一化为 `nil`）；全部写入均内置 `writeConcern: { w = 1, j = true }`。
 
 ### 何时继承 `database.base`
 

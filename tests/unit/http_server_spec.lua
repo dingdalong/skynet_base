@@ -544,6 +544,82 @@ describe("helper.http_server", function()
         assert.are.equal(0, server_b:active_connections())
     end)
 
+    it("监听 socket.start 让出期间触发 close 不提前关闭未就绪 fd，恢复后安全关闭并报错", function()
+        local state, deps = make_runtime_mocks()
+        local router = HttpRouter:new()
+        router:get("/ok", function() return HttpServer.text_response(200, "ok") end)
+
+        deps.socket.start = function(fd, cb)
+            state.accept_cb = cb
+            return coroutine.yield("listen_starting", fd)
+        end
+
+        local server = HttpServer:new({ port = 8089, router = router, deps = deps })
+        local start_co = coroutine.create(function()
+            return server:start()
+        end)
+
+        local ok1, tag, yielded_fd = coroutine.resume(start_co)
+        assert.is_true(ok1)
+        assert.are.equal("listen_starting", tag)
+        assert.are.equal(1000, yielded_fd)
+        -- socket.start 尚未完成前不得提前暴露 listen_fd 或标记 started，避免并发 close 触发 Skynet 死锁
+        assert.is_nil(server.listen_fd)
+        assert.is_false(server.started)
+
+        server:close()
+        assert.is_true(server.closed)
+        assert.same({}, state.closed_fds)
+
+        -- 恢复 socket.start 后应立即检测 self.closed 并关闭 fd
+        local ok2, err2 = coroutine.resume(start_co, 1000)
+        assert.is_false(ok2)
+        assert.matches("HttpServer 启动期间已关闭", tostring(err2))
+        assert.same({ 1000 }, state.closed_fds)
+        assert.same({}, state.closed_raw_fds)
+        assert.is_nil(server.listen_fd)
+        assert.is_false(server.started)
+        assert.is_nil(server.listen_addr)
+        assert.is_nil(server.listen_port)
+
+        -- 场景 B：socket.start 失败（返回 nil）时通过 close_fd 关闭未入池的 fd，不误调 socket.close
+        local state_fail, deps_fail = make_runtime_mocks()
+        deps_fail.socket.start = function()
+            return nil, "bind_start_failed"
+        end
+        local server_fail = HttpServer:new({ port = 8090, router = router, deps = deps_fail })
+        local ok_fail, err_fail = pcall(server_fail.start, server_fail)
+        assert.is_false(ok_fail)
+        assert.matches("bind_start_failed", tostring(err_fail))
+        assert.same({}, state_fail.closed_fds)
+        assert.same({ 1000 }, state_fail.closed_raw_fds)
+        assert.is_nil(server_fail.listen_fd)
+        assert.is_false(server_fail.started)
+
+        -- 场景 C：socket.listen 让出期间触发 close，经 close_unstarted_fd 清理并在 close_fd 抛出时回退 socket.close
+        local state_listen, deps_listen = make_runtime_mocks()
+        deps_listen.socket.listen = function(host, port)
+            return coroutine.yield("listening", host, port)
+        end
+        deps_listen.socket.close_fd = function()
+            error("Use socket.close instead")
+        end
+        local server_listen = HttpServer:new({ port = 8091, router = router, deps = deps_listen })
+        local listen_co = coroutine.create(function()
+            return server_listen:start()
+        end)
+        local ok_l1, tag_l1 = coroutine.resume(listen_co)
+        assert.is_true(ok_l1)
+        assert.are.equal("listening", tag_l1)
+        server_listen:close()
+        local ok_l2, err_l2 = coroutine.resume(listen_co, 1000, "127.0.0.1", 8091)
+        assert.is_false(ok_l2)
+        assert.matches("HttpServer 启动期间已关闭", tostring(err_l2))
+        assert.same({ 1000 }, state_listen.closed_fds)
+        assert.is_nil(server_listen.listen_fd)
+        assert.is_false(server_listen.started)
+    end)
+
     it("拒绝无效构造参数", function()
         local router = HttpRouter:new()
         assert.has_error(function() HttpServer:new("bad") end)

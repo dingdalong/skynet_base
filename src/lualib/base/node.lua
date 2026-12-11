@@ -193,17 +193,48 @@ function Node:metrics(context, opts)
         end
     end
 
-    local up = {}
-    local collected = {}
+    local raw_responses = {}
     if #queried > 0 then
         for request, response in requests:select(timeout_ticks) do
-            local address = request[1]
-            if response and response[1] == base_error.succ and type(response[2]) == "table" then
-                up[address] = 1
-                collected[#collected + 1] = response[2]
+            raw_responses[request[1]] = response
+        end
+    end
+
+    local up_seed = Metrics:new()
+    up_seed:define("skynet_service_up", "gauge", "Whether a service responded to metrics scrape (1=up, 0=down)")
+    local base_exports = { up_seed:export() }
+    if self._runtime then
+        base_exports[#base_exports + 1] = self._runtime:collect_builtin_metrics({ service = ".main" })
+    end
+    local merged = Metrics.merge(base_exports)
+
+    local up = {}
+    for _, service in ipairs(queried) do
+        local response = raw_responses[service.address]
+        if response and response[1] == base_error.succ then
+            if type(response[2]) ~= "table" then
+                up[service.address] = 0
+                log.failure(
+                    SERVICE_NAME,
+                    "metrics",
+                    string.format("service=%s error=指标导出结果必须是 table", service.name)
+                )
             else
-                up[address] = 0
+                local ok, next_merged = pcall(Metrics.merge, { merged, response[2] })
+                if ok then
+                    merged = next_merged
+                    up[service.address] = 1
+                else
+                    up[service.address] = 0
+                    log.failure(
+                        SERVICE_NAME,
+                        "metrics",
+                        string.format("service=%s error=%s", service.name, tostring(next_merged))
+                    )
+                end
             end
+        else
+            up[service.address] = 0
         end
     end
 
@@ -212,15 +243,7 @@ function Node:metrics(context, opts)
     for _, service in ipairs(queried) do
         up_reg:set("skynet_service_up", { service = service.name }, up[service.address] or 0)
     end
-
-    local all_exports = { up_reg:export() }
-    if self._runtime then
-        all_exports[#all_exports + 1] = self._runtime:collect_builtin_metrics({ service = ".main" })
-    end
-    for i = 1, #collected do
-        all_exports[#all_exports + 1] = collected[i]
-    end
-    return Metrics.merge(all_exports)
+    return Metrics.merge({ merged, up_reg:export() })
 end
 
 ---在 `.main` 设置日志级别并广播到全节点已注册服务。

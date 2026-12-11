@@ -154,6 +154,27 @@ describe("log", function()
         }, logs)
     end)
 
+    it("method 或无参消息包含字面 %（如 %2f、%%）时不触发未捕获 string.format 异常", function()
+        log.set_level("debug")
+        log.info("http", "GET /items/%2f")
+        log.warn("http", "GET /items/%2f", "rejected")
+        log.info("http", "GET /items/%2f", "status=%d", 400)
+        log.info("http", "GET /items/%s", "status=%d", 200)
+        log.info("http", "100%%", "done")
+        log.info("http", "rate=%d%%", 50)
+        log.warn("http", "op", "bad=%d", "not-a-number")
+
+        assert.same({
+            "[http] GET /items/%2f",
+            "[http] [WARN] GET /items/%2f rejected",
+            "[http] GET /items/%2f status=400",
+            "[http] GET /items/%s status=200",
+            "[http] 100%% done",
+            "[http] rate=50%",
+            "[http] [WARN] op bad=%d not-a-number",
+        }, logs)
+    end)
+
     it("热更新 log 模块时保留运行期日志级别与状态表身份", function()
         local hotfix = require("hotfix")
         local state_before = log._state

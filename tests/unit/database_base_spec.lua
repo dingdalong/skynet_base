@@ -218,6 +218,46 @@ describe("database.base", function()
             assert.matches("code=11000", tostring(err))
             assert.is_nil(tostring(err):find("secret_doc_text", 1, true))
         end)
+
+        it("校验 sort：允许单键 map、空表与有序数组，拒绝无序多键 map 与非法方向", function()
+            next_reply = { ok = 1, value = { _id = "j1" } }
+            db_service:find_and_modify({}, "jobs", {
+                query = { status = "pending" },
+                update = { ["$set"] = { status = "running" } },
+                sort = { created_at = 1 },
+            })
+            local kv1 = {}
+            for i = 3, run_calls[1].n, 2 do
+                kv1[run_calls[1][i]] = run_calls[1][i + 1]
+            end
+            assert.same(table.pack("created_at", 1), kv1.sort.__bson_ordered)
+
+            db_service:find_and_modify({}, "jobs", {
+                query = { status = "pending" },
+                update = { ["$set"] = { status = "running" } },
+                sort = {},
+            })
+            local kv2 = {}
+            for i = 3, run_calls[2].n, 2 do
+                kv2[run_calls[2][i]] = run_calls[2][i + 1]
+            end
+            assert.same({}, kv2.sort)
+
+            assert.has_error(function()
+                db_service:find_and_modify({}, "jobs", {
+                    query = { status = "pending" },
+                    update = { ["$set"] = { status = "running" } },
+                    sort = { priority = -1, created_at = 1 },
+                })
+            end)
+            assert.has_error(function()
+                db_service:find_and_modify({}, "jobs", {
+                    query = { status = "pending" },
+                    update = { ["$set"] = { status = "running" } },
+                    sort = { priority = 2 },
+                })
+            end)
+        end)
     end)
 
     describe("delete_one", function()
@@ -331,6 +371,29 @@ describe("database.base", function()
             end)
             assert.has_error(function()
                 db_service:find({}, "users", {}, { skip = 1.5 })
+            end)
+        end)
+
+        it("校验 find 的 sort：支持单键 map、空表与有序数组，拒绝无序多键 map 与混用表", function()
+            next_find_rows = { { _id = "u1" } }
+
+            db_service:find({}, "users", {}, { sort = { score = -1 } })
+            assert.same(table.pack("score", -1), find_calls[1].sort.__bson_ordered)
+
+            db_service:find({}, "users", {}, { sort = {} })
+            assert.same({}, find_calls[2].sort)
+
+            db_service:find({}, "users", {}, { sort = { { score = -1 }, "_id" } })
+            assert.same(table.pack("score", -1, "_id", 1), find_calls[3].sort.__bson_ordered)
+
+            assert.has_error(function()
+                db_service:find({}, "users", {}, { sort = { score = -1, _id = 1 } })
+            end)
+            assert.has_error(function()
+                db_service:find({}, "users", {}, { sort = { score = 0 } })
+            end)
+            assert.has_error(function()
+                db_service:find({}, "users", {}, { sort = { { "score", -1 }, _id = 1 } })
             end)
         end)
     end)

@@ -1,9 +1,10 @@
 local class = require("class")
 
 local TICKS_PER_SEC = 100
--- 单次 skynet.sleep 上限（10,000 秒），远低于 C int32 溢出阈值（2147483647 ticks）。
-local DEFAULT_MAX_SLEEP_TICKS = 1000000
+-- 单次 skynet.sleep 上限（60 秒），既避免 C int32 溢出，也限制 skynet.wakeup 遗留 "BREAK" 会话的最长存活时间。
+local DEFAULT_MAX_SLEEP_TICKS = 6000
 local HARD_MAX_SLEEP_TICKS = 214748364
+local PUMP_ERROR_BACKOFF_TICKS = 10
 local MAX_DELAY_SEC = 1e15
 
 ---@class helper.TimerEntry
@@ -22,7 +23,7 @@ local MAX_DELAY_SEC = 1e15
 ---@field wakeup_fn (fun(token: any): any)? 唤醒函数，默认 `skynet.wakeup`
 ---@field fork_fn (fun(fn: fun()): any)? 协程派发函数，默认 `skynet.fork`
 ---@field log_tag string? 异常日志来源标签，默认 `SERVICE_NAME or "timer"`
----@field max_sleep_ticks integer? 单次睡眠分片上限（1..214748364），默认 1000000
+---@field max_sleep_ticks integer? 单次睡眠分片上限（1..214748364），默认 6000
 
 ---@class helper.Timer
 ---@field new fun(self: helper.Timer, opts?: helper.TimerOptions): helper.Timer
@@ -341,15 +342,27 @@ function Timer:_pump()
         end
     end, debug.traceback)
 
+    local sleep_ok = true
+    if not ok then
+        require("log").failure(self.log_tag, "pump", err)
+        if not self.closed and #self.heap > 0 then
+            -- 异常恢复前短暂退避，防止持续性故障导致泵协程热自旋；保留 sleep_token 供 close() 立即唤醒。
+            local token = {}
+            self.sleep_token = token
+            self.sleep_until = math.mininteger
+            sleep_ok = pcall(self._sleep, self, PUMP_ERROR_BACKOFF_TICKS, token)
+            if self.sleep_token == token then
+                self.sleep_token = nil
+            end
+        end
+    end
+
     self.sleep_token = nil
     self.sleep_until = nil
     self.pump_running = false
 
-    if not ok then
-        require("log").failure(self.log_tag, "pump", err)
-        if not self.closed and #self.heap > 0 then
-            self:_ensure_pump()
-        end
+    if not ok and sleep_ok and not self.closed and #self.heap > 0 then
+        self:_ensure_pump()
     end
 end
 
@@ -442,12 +455,8 @@ function Timer:cancel(id)
     end
     entry.cancelled = true
     self.entries[id] = nil
-    local was_root = entry.heap_index == 1
     if entry.heap_index > 0 then
         heap_remove(self.heap, entry)
-    end
-    if self.sleep_token and (#self.heap == 0 or was_root) then
-        self:_wake_pump()
     end
     return true
 end

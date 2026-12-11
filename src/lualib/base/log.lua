@@ -33,9 +33,26 @@ local Log = {
 }
 
 ---@param value any
----@return boolean
-local function has_format_specifier(value)
-    return type(value) == "string" and value:find("%%[-+ #0]*%d*%.?%d*[aAcdeEfgGiopsuxXq%%]") ~= nil
+---@return integer
+local function count_format_specifiers(value)
+    if type(value) ~= "string" then
+        return 0
+    end
+    local stripped = value:gsub("%%%%", "")
+    local _, count = stripped:gsub("%%[-+ #0]*%d*%.?%d*[aAcdeEfgGiopsuxXq]", "")
+    return count
+end
+
+---@param first any
+---@param ... any
+---@return string
+local function concat_args(first, ...)
+    local parts = { tostring(first) }
+    local count = select("#", ...)
+    for i = 1, count do
+        parts[i + 1] = tostring((select(i, ...)))
+    end
+    return table.concat(parts, " ")
 end
 
 ---@param level integer
@@ -51,17 +68,31 @@ local function emit(level, level_tag, tag, method_or_fmt, ...)
     local body
     if extra == 0 then
         body = tostring(method_or_fmt)
-    elseif has_format_specifier(method_or_fmt) then
-        body = string.format(method_or_fmt, ...)
     else
-        local format = ...
-        local message
-        if extra > 1 then
-            message = string.format(format, select(2, ...))
-        else
-            message = tostring(format)
+        local formatted
+        local spec_count = count_format_specifiers(method_or_fmt)
+        if spec_count > 0 and spec_count <= extra then
+            local first_extra = ...
+            if spec_count == extra or count_format_specifiers(first_extra) == 0 then
+                local ok, res = pcall(string.format, method_or_fmt, ...)
+                if ok then
+                    formatted = res
+                end
+            end
         end
-        body = string.format("%s %s", tostring(method_or_fmt), message)
+        if formatted ~= nil then
+            body = formatted
+        else
+            local format = ...
+            local message
+            if extra > 1 then
+                local ok, res = pcall(string.format, format, select(2, ...))
+                message = ok and res or concat_args(format, select(2, ...))
+            else
+                message = tostring(format)
+            end
+            body = string.format("%s %s", tostring(method_or_fmt), message)
+        end
     end
     if level_tag then
         skynet.error(string.format("[%s] [%s] %s", tostring(tag), level_tag, body))

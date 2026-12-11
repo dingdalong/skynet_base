@@ -25,7 +25,7 @@
 ## 二、统一本地 / 跨节点 RPC 门面（`network.rpc`）
 
 - **统一目标抽象**：`target` 可直接传本地地址（`string|integer`，如 `".main"`）或由 `network.rpc.remote(node, service)` 构造的远端目标 `{ node = "...", service = "@..." }`。
-- **有界超时调用**：`call`（默认 300 ticks）、`call_timeout(target, timeout_ticks, method, ...)` 与 `call_no_timeout` 均按 `node .. "\0" .. service` 缓存 `cluster.proxy` 句柄，底层走 `base/rpc` 统一有界等待，**严禁**裸调无超时的 `cluster.call`。
+- **有界超时调用**：`call`（默认 300 ticks）、`call_timeout(target, timeout_ticks, method, ...)` 与 `call_no_timeout` 均按 `node .. "\0" .. service` 缓存远端代理句柄；其中 `call`、`call_timeout` 与 `select_call` 在未命中缓存时经 `skynet.request` 向 `clusterd` 有界解析代理并从超时预算中扣减耗时，底层走 `base/rpc` 统一有界等待，**严禁**裸调无超时的 `cluster.call`。
 - **非阻塞单向发送**：`network.rpc.send(target, method, ...)` 本地走 `base/rpc.send`，远端直接调用非让出的 `cluster.send(node, service, method, ...)`（不传 `"lua"` 协议参数，由远端 `clusteragent` 按 `lua` 协议投递）。
-- **并行扇出**：`network.rpc.select_call(targets, timeout_ticks?, method, ...)` 基于 `skynet.request` 并行调用一组混合本地/远端目标，按原键返回 `{ code, value, values }`，单个慢节点超时不影响其余结果。
+- **并行扇出**：`network.rpc.select_call(targets, timeout_ticks?, method, ...)` 基于 `skynet.request` 立即并发派发本地与已缓存远端目标，同时并行解析未缓存远端代理——任一代理就绪即按剩余超时预算派发对应 RPC，避免单个挂起远端队头阻塞健康目标，按原键返回 `{ code, value, values }`。
 - **热修与失效**：代理缓存 `_proxies` 在热更新时复用同一表引用；节点重建后调用 `invalidate(node)` 或 `clear_cache()` 刷新代理。

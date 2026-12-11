@@ -41,7 +41,7 @@
 - **单服务与全节点聚合**：
   - `Service` 以 O(1) 统计 `skynet_service_commands_total`、`skynet_service_command_duration_seconds_sum`（未知命令归桶为 `__unknown__` 防止高基数爆炸）、`skynet_service_errors_total`、`skynet_service_active_commands`、`skynet_service_memory_bytes` 以及可选 `skynet_service_mqlen` / `skynet_service_tasks`（绝不读取会重置内部标志的 `skynet.stat("endless")`）。
   - 业务服务可通过非让出的 `instance:metrics(service_label)` 钩子返回 `Metrics` 实例或导出数组，由框架自动合并；若服务在 `commands` 中显式声明 `metrics = true`，框架将让位给服务自定义命令。
-  - `Node:metrics(context, opts?)` 并行采集全节点已注册服务（默认 150 ticks 超时，短于外层 RPC 超时），自动跳过 `context.source` 避免节点内 HTTP 服务调用 `.main:metrics()` 时自调用死锁，并为每个被采集服务输出 `skynet_service_up{service="..."}`（`1`/`0`）。
+  - `Node:metrics(context, opts?)` 并行采集全节点已注册服务（默认 150 ticks 超时，短于外层 RPC 超时），自动跳过 `context.source` 避免节点内 HTTP 服务调用 `.main:metrics()` 时自调用死锁；对每个服务的导出在 `pcall` 内增量校验并合并，单个畸形或指标类型冲突的服务仅记失败日志并标记 `skynet_service_up{service="..."} = 0`，不影响其余健康服务的全节点采集。
 
 ---
 

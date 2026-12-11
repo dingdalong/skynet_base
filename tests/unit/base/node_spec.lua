@@ -506,6 +506,95 @@ describe("node", function()
         assert.same(table.pack(base_error.call_fail), result)
     end)
 
+    it("metrics 命令隔离单个异常或类型冲突服务的导出，记日志标为 down 并继续返回健康服务指标", function()
+        local Metrics = require("helper.metrics")
+        start()
+        local logs_before = #logs
+
+        local requests = {}
+        package.loaded["skynet"].request = function()
+            return {
+                add = function(_, request)
+                    requests[#requests + 1] = request
+                end,
+                select = function()
+                    local index = 0
+                    local reg_db = Metrics:new({ service = ".database" })
+                    reg_db:define("biz_events_total", "counter", "Business events")
+                    reg_db:inc("biz_events_total", nil, 7)
+
+                    local reg_coord = Metrics:new({ service = ".coordinator_1" })
+                    reg_coord:define("biz_events_total", "counter", "Business events")
+                    reg_coord:inc("biz_events_total", nil, 2)
+
+                    -- .database 健康，.worker_1 畸形指标名，.worker_2 同名指标类型冲突，.coordinator_1 健康，.transport_1 非表
+                    local responses = {
+                        { base_error.succ, reg_db:export() },
+                        { base_error.succ, { { name = "1bad-metric", type = "gauge", samples = {} } } },
+                        {
+                            base_error.succ,
+                            {
+                                {
+                                    name = "biz_events_total",
+                                    type = "gauge",
+                                    samples = { { labels = { service = ".worker_2" }, value = 99 } },
+                                },
+                            },
+                        },
+                        { base_error.succ, reg_coord:export() },
+                        { base_error.succ, "not-a-table" },
+                    }
+                    return function()
+                        index = index + 1
+                        if index <= #responses then
+                            return requests[index], responses[index]
+                        end
+                    end
+                end,
+            }
+        end
+
+        dispatch(1, 15, "metrics")
+        assert.are.equal(base_error.succ, result[1])
+
+        local families = result[2]
+        local by_name = {}
+        for _, family in ipairs(families) do
+            by_name[family.name] = family
+        end
+
+        local up_by_service = {}
+        for _, sample in ipairs(by_name.skynet_service_up.samples) do
+            up_by_service[sample.labels.service] = sample.value
+        end
+        assert.same({
+            [".database"] = 1,
+            [".worker_1"] = 0,
+            [".worker_2"] = 0,
+            [".coordinator_1"] = 1,
+            [".transport_1"] = 0,
+        }, up_by_service)
+
+        assert.are.equal("counter", by_name.biz_events_total.type)
+        assert.same({
+            { labels = { service = ".coordinator_1" }, value = 2 },
+            { labels = { service = ".database" },      value = 7 },
+        }, by_name.biz_events_total.samples)
+
+        local rendered = Metrics.render(families)
+        assert.matches('biz_events_total{service="%.database"} 7', rendered)
+        assert.matches('biz_events_total{service="%.coordinator_1"} 2', rendered)
+
+        local failure_logs = {}
+        for i = logs_before + 1, #logs do
+            failure_logs[#failure_logs + 1] = logs[i]
+        end
+        assert.are.equal(3, #failure_logs)
+        assert.matches("%[main%] metrics 失败 error=.*service=%.worker_1", failure_logs[1])
+        assert.matches("%[main%] metrics 失败 error=.*service=%.worker_2", failure_logs[2])
+        assert.matches("%[main%] metrics 失败 error=.*service=%.transport_1", failure_logs[3])
+    end)
+
     it("set_log_level 命令切换 .main 并广播全节点，汇总成功与失败数量", function()
         start()
         local log = require("log")

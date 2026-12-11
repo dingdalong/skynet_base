@@ -8,6 +8,7 @@ local function make_scheduler()
     local fork_queue = {}
     local sleepers = {}
     local sleep_calls = {}
+    local wakeup_calls = 0
     local fork_count = 0
 
     local function run_forks()
@@ -41,6 +42,7 @@ local function make_scheduler()
     end
 
     local function wakeup_fn(token)
+        wakeup_calls = wakeup_calls + 1
         local item = sleepers[token]
         if item then
             sleepers[token] = nil
@@ -97,6 +99,7 @@ local function make_scheduler()
         now = function() return now_ticks end,
         set_now = function(v) now_ticks = v end,
         sleep_calls = function() return sleep_calls end,
+        wakeup_calls = function() return wakeup_calls end,
         fork_count = function() return fork_count end,
         sleeper_count = function()
             local n = 0
@@ -221,6 +224,96 @@ describe("helper.timer", function()
         sched.advance(2500)
         assert.are.equal(2500, fired_at)
         assert.same({ 1000, 1000, 500 }, sched.sleep_calls())
+
+        -- 默认单次睡眠分片上限为 6000 ticks（60 秒）
+        local default_sched = make_scheduler()
+        local default_timer = Timer:new(default_sched.opts())
+        assert.are.equal(6000, default_timer.max_sleep_ticks)
+        local long_fired_at
+        default_timer:after(150, { done = function() long_fired_at = default_sched.now() end }, "done")
+        default_sched.advance(15000)
+        assert.are.equal(15000, long_fired_at)
+        assert.same({ 6000, 6000, 3000 }, default_sched.sleep_calls())
+    end)
+
+    it("cancel 堆顶或唯一活跃定时器时绝不唤醒睡眠中的泵协程，避免遗留 BREAK 会话", function()
+        local sched = make_scheduler()
+        local timer = Timer:new(sched.opts())
+        local fired = {}
+        local sink = {
+            on_fire = function(_, tag)
+                fired[#fired + 1] = { tag = tag, at = sched.now() }
+            end,
+        }
+
+        local root_id = timer:after(1, sink, "on_fire", "root")
+        timer:after(5, sink, "on_fire", "later")
+        sched.run_forks()
+        assert.are.equal(1, sched.sleeper_count())
+        assert.are.equal(0, sched.wakeup_calls())
+
+        -- 取消堆顶定时器不应调用 wakeup
+        assert.is_true(timer:cancel(root_id))
+        assert.are.equal(0, sched.wakeup_calls())
+        assert.are.equal(1, sched.sleeper_count())
+
+        -- 推进到原堆顶到期点（100 ticks）：自然醒来跳过已取消项并继续睡剩余 400 ticks
+        sched.advance(100)
+        assert.same({}, fired)
+        assert.are.equal(0, sched.wakeup_calls())
+        sched.advance(400)
+        assert.same({ { tag = "later", at = 500 } }, fired)
+        assert.are.equal(0, sched.wakeup_calls())
+
+        -- 取消唯一活跃定时器同样不唤醒泵协程，自然到期后泵退出
+        local only_id = timer:after(2, sink, "on_fire", "only")
+        sched.run_forks()
+        assert.are.equal(1, sched.sleeper_count())
+        assert.is_true(timer:cancel(only_id))
+        assert.are.equal(0, sched.wakeup_calls())
+        assert.are.equal(1, sched.sleeper_count())
+        sched.advance(200)
+        assert.are.equal(0, sched.sleeper_count())
+        assert.is_false(timer.pump_running)
+        assert.are.equal(1, #fired)
+    end)
+
+    it("_pump 异常恢复时退避 10 ticks 避免热自旋，并在故障解除后继续触发定时器", function()
+        local sched = make_scheduler()
+        local base_opts = sched.opts()
+        local fail_once = true
+        local now_calls = 0
+        local timer = Timer:new({
+            now_fn = function()
+                now_calls = now_calls + 1
+                -- 第 1 次在 after() 内调用，第 2 次在 _pump() 首轮进入时抛出异常
+                if now_calls == 2 and fail_once then
+                    fail_once = false
+                    error("transient clock error")
+                end
+                return base_opts.now_fn()
+            end,
+            sleep_fn = base_opts.sleep_fn,
+            wakeup_fn = base_opts.wakeup_fn,
+            fork_fn = base_opts.fork_fn,
+            log_tag = "timer_backoff",
+        })
+
+        local fired_at
+        timer:after(0.5, { done = function() fired_at = sched.now() end }, "done")
+        sched.run_forks()
+
+        -- 异常后进入 10 ticks 退避睡眠而非立即同步重入自旋
+        assert.are.equal(1, #logs)
+        assert.matches("^%[timer_backoff%] pump 失败 error=.*transient clock error", logs[1])
+        assert.same({ 10 }, sched.sleep_calls())
+        assert.is_true(timer.pump_running)
+
+        -- 退避 10 ticks 结束后泵重新启动，睡剩余 40 ticks 并准时在 50 ticks 触发
+        sched.advance(50)
+        assert.are.equal(50, fired_at)
+        assert.same({ 10, 40 }, sched.sleep_calls())
+        assert.is_false(timer.pump_running)
     end)
 
     it("every 周期定时器稳定推进并在时钟大幅跳跃时不产生触发风暴", function()
