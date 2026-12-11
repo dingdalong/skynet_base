@@ -222,4 +222,35 @@ describe("helper.event_bus", function()
         assert.has_error(function() bus:on("x", rec, "missing_method") end)
         assert.has_error(function() bus:off_target("not_table") end)
     end)
+
+    it("once 监听仅触发一次，递归重入 emit 也不重复触发且支持触发前 off", function()
+        local bus = EventBus:new()
+        local calls = {}
+        local obj = {
+            on_first = function(_, v)
+                calls[#calls + 1] = "first:" .. tostring(v)
+                bus:emit("level_up", "nested")
+            end,
+            on_always = function(_, v)
+                calls[#calls + 1] = "always:" .. tostring(v)
+            end,
+            on_cancelled = function()
+                calls[#calls + 1] = "should_not_run"
+            end,
+        }
+
+        bus:once("level_up", obj, "on_first")
+        bus:on("level_up", obj, "on_always")
+        local h_cancel = bus:once("level_up", obj, "on_cancelled")
+        assert.is_true(bus:off(h_cancel))
+
+        bus:emit("level_up", 2)
+        bus:emit("level_up", 3)
+        assert.same({
+            "first:2",
+            "always:nested",
+            "always:2",
+            "always:3",
+        }, calls)
+    end)
 end)

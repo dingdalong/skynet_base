@@ -28,6 +28,17 @@ local LOG_LEVELS = {
 ---@field password string?
 ---@field service string?
 
+---@class server.RedisConfig
+---@field host string?
+---@field port integer?
+---@field db integer?
+---@field username string?
+---@field password string?
+---@field service string?
+---@field cluster_nodes string[]? Redis Cluster 启动节点列表（`host:port`）
+---@field keepalive_sec integer? 心跳保活秒数（0 表示关闭，默认 60）
+---@field key_prefix string? 全局键前缀（默认 ""）
+
 ---@class server.ClusterExposedRule
 ---@field commands table<string, boolean>
 
@@ -42,6 +53,7 @@ local LOG_LEVELS = {
 ---@field runtime server.RuntimeConfig
 ---@field worker_thread integer
 ---@field database server.DatabaseConfig?
+---@field redis server.RedisConfig?
 ---@field cluster server.ClusterConfig?
 
 ---@param name string
@@ -241,6 +253,70 @@ function Loader.secret_file(env_name, opts)
     return read_secret_file(path, field)
 end
 
+---构造 Redis 默认连接配置（单机默认 `127.0.0.1:6379`）。
+---@param opts server.RedisConfig?
+---@return server.RedisConfig
+function Loader.redis(opts)
+    local cfg = {
+        host = "127.0.0.1",
+        port = 6379,
+        db = 0,
+        service = "redis.base",
+        keepalive_sec = 60,
+        key_prefix = "",
+    }
+    if opts ~= nil then
+        Loader.table_field(opts, "redis")
+        merge(cfg, opts)
+    end
+    return cfg
+end
+
+---读取 Redis 环境变量覆盖。
+---@return table?
+function Loader.redis_env()
+    local host = Loader.env("REDIS_HOST")
+    local port = Loader.env_number("REDIS_PORT")
+    local db = Loader.env_number("REDIS_DB")
+    local username = Loader.env("REDIS_USERNAME")
+    local password = Loader.secret_file("REDIS_PASSWORD_FILE", { field = "redis.password" })
+    local raw_nodes = Loader.env("REDIS_CLUSTER_NODES")
+    local key_prefix = Loader.env("REDIS_KEY_PREFIX")
+
+    local cluster_nodes
+    if raw_nodes ~= nil then
+        cluster_nodes = {}
+        for item in raw_nodes:gmatch("[^,]+") do
+            local trimmed = item:match("^%s*(.-)%s*$")
+            if trimmed ~= "" then
+                cluster_nodes[#cluster_nodes + 1] = trimmed
+            end
+        end
+    end
+
+    if
+        host == nil
+        and port == nil
+        and db == nil
+        and username == nil
+        and password == nil
+        and cluster_nodes == nil
+        and key_prefix == nil
+    then
+        return nil
+    end
+
+    return {
+        host = host,
+        port = port,
+        db = db,
+        username = username,
+        password = password,
+        cluster_nodes = cluster_nodes,
+        key_prefix = key_prefix,
+    }
+end
+
 ---读取 MongoDB 环境变量覆盖。
 ---@return table?
 function Loader.mongo_database_env()
@@ -310,6 +386,59 @@ local function validate_cluster(cluster)
     end
 end
 
+---@param redis table
+local function validate_redis(redis)
+    if redis.service == nil then
+        redis.service = "redis.base"
+    else
+        Loader.string_field(redis.service, "redis.service")
+    end
+    if redis.cluster_nodes ~= nil then
+        local nodes = Loader.table_field(redis.cluster_nodes, "redis.cluster_nodes")
+        local count = #nodes
+        assert(count >= 1, "服务器配置 redis.cluster_nodes 必须是非空数组")
+        local total = 0
+        for key in pairs(nodes) do
+            total = total + 1
+            assert(
+                type(key) == "number" and key % 1 == 0 and key >= 1 and key <= count,
+                "服务器配置 redis.cluster_nodes 必须是连续数组"
+            )
+        end
+        assert(total == count, "服务器配置 redis.cluster_nodes 必须是连续数组")
+        for index = 1, count do
+            Loader.endpoint_field(nodes[index], "redis.cluster_nodes[" .. index .. "]")
+        end
+    else
+        Loader.string_field(redis.host, "redis.host")
+        Loader.integer_field(redis.port, "redis.port", 1, 65535)
+    end
+    if redis.db == nil then
+        redis.db = 0
+    else
+        Loader.integer_field(redis.db, "redis.db", 0)
+    end
+    if redis.username ~= nil then
+        Loader.string_field(redis.username, "redis.username")
+    end
+    if redis.password ~= nil then
+        Loader.string_field(redis.password, "redis.password")
+    end
+    if redis.keepalive_sec == nil then
+        redis.keepalive_sec = 60
+    else
+        Loader.integer_field(redis.keepalive_sec, "redis.keepalive_sec", 0)
+    end
+    if redis.key_prefix == nil then
+        redis.key_prefix = ""
+    else
+        assert(
+            type(redis.key_prefix) == "string" and not redis.key_prefix:find("%s"),
+            "服务器配置 redis.key_prefix 必须是无空白字符串"
+        )
+    end
+end
+
 ---@param config server.BaseConfig
 local function validate_base(config)
     Loader.integer_field(config.worker_thread, "worker_thread", 1, 32)
@@ -328,6 +457,9 @@ local function validate_base(config)
                 Loader.string_field(database[key], "database." .. key)
             end
         end
+    end
+    if config.redis ~= nil then
+        validate_redis(Loader.table_field(config.redis, "redis"))
     end
     local runtime = Loader.table_field(config.runtime, "runtime")
     runtime.control_dir = Loader.safe_absolute_path(runtime.control_dir, "runtime.control_dir"):gsub("/+$", "")

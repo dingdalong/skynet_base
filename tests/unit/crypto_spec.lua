@@ -115,4 +115,95 @@ describe("helper.crypto", function()
         assert.has_error(function() crypto.hmac_sha256("key", 123) end)
         assert.has_error(function() crypto.hmac_sha256_hex(123, "data") end)
     end)
+
+    it("base64 编解码可逆", function()
+        local raw = "\x00\x01hello world\xff"
+        local encoded = crypto.base64_encode(raw)
+        assert.are.equal(raw, crypto.base64_decode(encoded))
+    end)
+
+    it("sign_pem 与 verify_pem 支持 RSA 与 ECDSA 公私钥验签并拦截篡改", function()
+        local function read_cmd(cmd)
+            local p = assert(io.popen(cmd, "r"))
+            local out = p:read("a")
+            p:close()
+            return out
+        end
+
+        local rsa_priv = read_cmd("openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null")
+        local tmp_rsa = os.tmpname()
+        local f1 <close> = assert(io.open(tmp_rsa, "wb"))
+        f1:write(rsa_priv)
+        f1:close()
+        local rsa_pub = read_cmd("openssl pkey -in " .. tmp_rsa .. " -pubout 2>/dev/null")
+        os.remove(tmp_rsa)
+
+        local rsa_sig = crypto.sign_pem(rsa_priv, "order_id=1001&amount=600")
+        assert.is_true(#rsa_sig > 0)
+        assert.is_true(crypto.verify_pem(rsa_pub, "order_id=1001&amount=600", rsa_sig))
+        assert.is_false(crypto.verify_pem(rsa_pub, "order_id=1001&amount=601", rsa_sig))
+        assert.is_false(crypto.verify_pem(rsa_pub, "order_id=1001&amount=600", "bad-sig"))
+
+        local ec_priv = read_cmd("openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null")
+        local tmp_ec = os.tmpname()
+        local f2 <close> = assert(io.open(tmp_ec, "wb"))
+        f2:write(ec_priv)
+        f2:close()
+        local ec_pub = read_cmd("openssl pkey -in " .. tmp_ec .. " -pubout 2>/dev/null")
+        os.remove(tmp_ec)
+
+        local ec_sig = crypto.sign_pem(ec_priv, "payload-ecdsa")
+        assert.is_true(#ec_sig > 0)
+        assert.is_true(crypto.verify_pem(ec_pub, "payload-ecdsa", ec_sig))
+        assert.is_false(crypto.verify_pem(ec_pub, "payload-tampered", ec_sig))
+        assert.is_false(crypto.verify_pem(rsa_pub, "payload-ecdsa", ec_sig))
+
+        assert.has_error(function() crypto.verify_pem("not-a-pem", "x", "y") end)
+        assert.has_error(function() crypto.sign_pem("not-a-pem", "x") end)
+    end)
+
+    it("aes_gcm_encrypt 与 aes_gcm_decrypt 支持 128/192/256 位密钥与 AAD，并拦截篡改", function()
+        for _, key_len in ipairs({ 16, 24, 32 }) do
+            local key = crypto.random_bytes(key_len)
+            local nonce = crypto.random_bytes(12)
+            local plain = "sensitive game payload " .. tostring(key_len)
+            local aad = "header:v1"
+
+            local ct, tag = crypto.aes_gcm_encrypt(key, nonce, plain, aad)
+            assert.are.equal(#plain, #ct)
+            assert.are.equal(16, #tag)
+
+            local dec, err = crypto.aes_gcm_decrypt(key, nonce, ct, tag, aad)
+            assert.is_nil(err)
+            assert.are.equal(plain, dec)
+
+            -- 篡改密文 / tag / AAD 均认证失败
+            local bad_ct = string.char(ct:byte(1) ~ 0x01) .. ct:sub(2)
+            local dec_bad_ct, err_ct = crypto.aes_gcm_decrypt(key, nonce, bad_ct, tag, aad)
+            assert.is_nil(dec_bad_ct)
+            assert.are.equal("auth_failed", err_ct)
+
+            local bad_tag = string.char(tag:byte(1) ~ 0x01) .. tag:sub(2)
+            local dec_bad_tag, err_tag = crypto.aes_gcm_decrypt(key, nonce, ct, bad_tag, aad)
+            assert.is_nil(dec_bad_tag)
+            assert.are.equal("auth_failed", err_tag)
+
+            local dec_bad_aad, err_aad = crypto.aes_gcm_decrypt(key, nonce, ct, tag, "header:v2")
+            assert.is_nil(dec_bad_aad)
+            assert.are.equal("auth_failed", err_aad)
+        end
+
+        -- 空明文无 AAD
+        local key = crypto.random_bytes(32)
+        local nonce = crypto.random_bytes(12)
+        local ct, tag = crypto.aes_gcm_encrypt(key, nonce, "")
+        assert.are.equal("", ct)
+        assert.are.equal(16, #tag)
+        assert.are.equal("", crypto.aes_gcm_decrypt(key, nonce, ct, tag))
+
+        -- 非法密钥/nonce/tag 长度
+        assert.has_error(function() crypto.aes_gcm_encrypt("short", nonce, "x") end)
+        assert.has_error(function() crypto.aes_gcm_encrypt(key, "short", "x") end)
+        assert.has_error(function() crypto.aes_gcm_decrypt(key, nonce, "x", "short") end)
+    end)
 end)

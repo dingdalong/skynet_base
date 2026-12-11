@@ -22,9 +22,22 @@ local existing = (type(module_name) == "string" and package.loaded[module_name])
 ---@class base.LogState
 ---@field level integer
 ---@field level_name "debug"|"info"|"warn"|"error"
+---@field alert_hook (fun(service: string, method: string, err: any))?
+---@field in_alert_hook boolean
 local state = type(existing) == "table" and type(existing._state) == "table" and existing._state or {
     level = LEVELS.info,
     level_name = "info",
+    alert_hook = nil,
+    in_alert_hook = false,
+}
+if state.in_alert_hook == nil then
+    state.in_alert_hook = false
+end
+
+local ALERT_GUARD_MT = {
+    __close = function()
+        state.in_alert_hook = false
+    end,
 }
 
 local Log = {
@@ -151,6 +164,17 @@ function Log.error(tag, method_or_fmt, ...)
     emit(LEVELS.error, nil, tag, method_or_fmt, ...)
 end
 
+---@param hook (fun(service: string, method: string, err: any))?
+function Log.set_alert_hook(hook)
+    assert(hook == nil or type(hook) == "function", "alert_hook 必须是函数或 nil")
+    state.alert_hook = hook
+end
+
+---@return (fun(service: string, method: string, err: any))?
+function Log.get_alert_hook()
+    return state.alert_hook
+end
+
 ---@param service string
 ---@param method string
 ---@param err any
@@ -159,6 +183,16 @@ function Log.failure(service, method, err)
         return
     end
     skynet.error(string.format("[%s] %s 失败 error=%s", tostring(service), tostring(method), tostring(err)))
+    local hook = state.alert_hook
+    if hook ~= nil and not state.in_alert_hook then
+        state.in_alert_hook = true
+        local _guard <close> = setmetatable({}, ALERT_GUARD_MT)
+        local _ = _guard
+        local ok, hook_err = pcall(hook, tostring(service), tostring(method), err)
+        if not ok then
+            skynet.error(string.format("[log] alert_hook 失败 error=%s", tostring(hook_err)))
+        end
+    end
 end
 
 return Log

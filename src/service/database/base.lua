@@ -44,6 +44,7 @@ local INDEX_OPTION_KEYS = {
     unique = true,
     sparse = true,
     expireAfterSeconds = true,
+    partialFilterExpression = true,
 }
 
 ---@class database.FindOptions
@@ -72,6 +73,7 @@ local INDEX_OPTION_KEYS = {
 ---@field unique boolean? 是否唯一索引
 ---@field sparse boolean? 是否稀疏索引
 ---@field expireAfterSeconds integer? TTL 过期秒数（非负整数）
+---@field partialFilterExpression table? 部分索引过滤条件（非空 table）
 
 ---@class database.Base
 ---@field new fun(self: database.Base): database.Base
@@ -259,6 +261,13 @@ function Database:ensure_indexes(collection, indexes)
                 "索引 expireAfterSeconds 必须是非负整数"
             )
             doc.expireAfterSeconds = spec.expireAfterSeconds
+        end
+        if spec.partialFilterExpression ~= nil then
+            assert(
+                type(spec.partialFilterExpression) == "table" and next(spec.partialFilterExpression) ~= nil,
+                "索引 partialFilterExpression 必须是非空 table"
+            )
+            doc.partialFilterExpression = spec.partialFilterExpression
         end
         index_docs[index] = doc
     end

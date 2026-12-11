@@ -6,6 +6,7 @@ local class = require("class")
 ---@field target table
 ---@field method string
 ---@field active boolean
+---@field once boolean
 
 ---@class helper.EventBus
 ---@field new fun(self: helper.EventBus, log_tag?: string): helper.EventBus
@@ -29,8 +30,9 @@ end
 ---@param event any
 ---@param target table
 ---@param method string
+---@param once boolean
 ---@return integer handle
-function EventBus:on(event, target, method)
+function EventBus:_add_listener(event, target, method, once)
     assert(event ~= nil and event == event, "事件名不能为空")
     assert(type(target) == "table", "事件监听 target 必须是 table")
     assert(type(method) == "string" and method ~= "", "事件监听 method 必须是非空字符串")
@@ -49,6 +51,7 @@ function EventBus:on(event, target, method)
         target = target,
         method = method,
         active = true,
+        once = once,
     }
 
     local list = self.listeners[event]
@@ -67,6 +70,23 @@ function EventBus:on(event, target, method)
     target_entries[id] = entry
 
     return id
+end
+
+---@param event any
+---@param target table
+---@param method string
+---@return integer handle
+function EventBus:on(event, target, method)
+    return self:_add_listener(event, target, method, false)
+end
+
+---注册一次性事件监听：首次触发前自动退订，避免回调递归重入触发多次。
+---@param event any
+---@param target table
+---@param method string
+---@return integer handle
+function EventBus:once(event, target, method)
+    return self:_add_listener(event, target, method, true)
 end
 
 ---@param event any
@@ -184,9 +204,14 @@ function EventBus:emit(event, ...)
         snapshot[i] = list[i]
     end
 
+    local need_compact = false
     for i = 1, count do
         local entry = snapshot[i]
         if entry.active then
+            if entry.once then
+                self:_deactivate_entry(entry)
+                need_compact = true
+            end
             local fn = entry.target[entry.method]
             if type(fn) ~= "function" then
                 require("log").failure(
@@ -201,6 +226,9 @@ function EventBus:emit(event, ...)
                 end
             end
         end
+    end
+    if need_compact then
+        self:_compact_event(event)
     end
 end
 

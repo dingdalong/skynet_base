@@ -1,6 +1,6 @@
 # Skynet Base 通用运行经验
 
-下一编号：SB-005
+下一编号：SB-006
 
 本文件仅记录纯 Skynet / Lua 运行时、Cluster 通信与通用 K8s 网络层面的隐蔽踩坑；业务层经验留在各上层业务仓库中。
 
@@ -35,3 +35,11 @@ Verified · Seen: 1× (2026-12-08)
 Skynet `socket_server.c` 的 `bind_socket` 将 fd 标为 `SOCKET_TYPE_BIND` 以跳过 `force_close` 里的 `close(fd)`，但管道收到 EOF 时 `forward_message_tcp` 调用 `close_read` 会把类型改写为 `SOCKET_TYPE_HALFCLOSE_READ`，后续 `socket.close(sid)` 触发 `force_close` 仍会执行 `close(s->fd)`；此时若 Lua 再调用 `unistd.close(fd)` 就会双关并误杀并发连接（报 `close socket:: Bad file descriptor` / `invalid socket` / 对端 `SIGPIPE` 141），而不调用又会在纯 `EPOLLHUP` 路径泄漏 fd。Skynet 内读取外部子进程管道须设为 `O_NONBLOCK` 直接用 `unistd.read` 配合 `skynet.sleep(1)` 排空，并由 `<close>` 守卫单次关闭。 [helpers-native-and-testing.md](docs/helpers-native-and-testing.md)
 
 Verified · Seen: 1× (2026-12-09)
+
+<a id="sb-005"></a>
+
+### SB-005 Skynet `ltls.c` 不校证书且域名建连在网络线程同步阻塞 DNS
+
+Skynet 内置 `ltls.c` 客户端默认未校验服务端 TLS 证书（存在中间人风险），且 `socket_server.c` 对域名建连会在唯一的网络线程中执行同步 `getaddrinfo` 阻塞 DNS 解析，慢 DNS 会直接卡住整节点网络吞吐。内网直连可按 IP 走 HTTP；公网 HTTPS 域名请求须统一经本机 Sidecar 出口代理负责证书校验、连接池与异步 DNS 解析。 [helpers-native-and-testing.md](docs/helpers-native-and-testing.md)
+
+Verified · Seen: 1× (2026-12-12)

@@ -16,6 +16,7 @@ local MAX_DELAY_SEC = 1e15
 ---@field args table 打包的回调参数
 ---@field heap_index integer 在最小堆中的 1-based 索引，0 表示不在堆中
 ---@field cancelled boolean 是否已取消或随定时器关闭而失效
+---@field in_flight boolean 回调协程是否正在执行或排队执行（防周期任务重入叠协程）
 
 ---@class helper.TimerOptions
 ---@field now_fn (fun(): integer)? 单调 tick 时钟（10ms），默认 `skynet.now`
@@ -34,6 +35,8 @@ local MAX_DELAY_SEC = 1e15
 ---@field pump_running boolean 单泵循环协程是否存活
 ---@field sleep_token table? 当前睡眠唤醒令牌，nil 表示泵未在 sleep 中
 ---@field sleep_until integer? 当前睡眠计划醒来时刻（tick）
+---@field in_flight_count integer 当前在途回调协程数量
+---@field drain_waiters table[] 等待在途回调排空的唤醒令牌列表
 ---@field now_fn (fun(): integer)?
 ---@field sleep_fn (fun(ticks: integer, token: any): any)?
 ---@field wakeup_fn (fun(token: any): any)?
@@ -41,6 +44,12 @@ local MAX_DELAY_SEC = 1e15
 ---@field log_tag string
 ---@field max_sleep_ticks integer
 local Timer = class()
+
+local IN_FLIGHT_GUARD_MT = {
+    __close = function(guard)
+        guard.timer:_finish_fire(guard.entry)
+    end,
+}
 
 ---@param value any
 ---@return boolean
@@ -191,6 +200,8 @@ function Timer:ctor(opts)
     self.pump_running = false
     self.sleep_token = nil
     self.sleep_until = nil
+    self.in_flight_count = 0
+    self.drain_waiters = {}
     self.now_fn = now_fn
     self.sleep_fn = sleep_fn
     self.wakeup_fn = wakeup_fn
@@ -255,7 +266,24 @@ function Timer:_ensure_pump()
 end
 
 ---@param entry helper.TimerEntry
+function Timer:_finish_fire(entry)
+    entry.in_flight = false
+    if self.in_flight_count > 0 then
+        self.in_flight_count = self.in_flight_count - 1
+    end
+    if self.in_flight_count == 0 and #self.drain_waiters > 0 then
+        local waiters = self.drain_waiters
+        self.drain_waiters = {}
+        for i = 1, #waiters do
+            self:_wakeup(waiters[i])
+        end
+    end
+end
+
+---@param entry helper.TimerEntry
 function Timer:_fire(entry)
+    local _guard <close> = setmetatable({ timer = self, entry = entry }, IN_FLIGHT_GUARD_MT)
+    local _ = _guard
     if entry.interval == 0 and self.entries[entry.id] == entry then
         self.entries[entry.id] = nil
     end
@@ -284,10 +312,12 @@ end
 function Timer:_dispatch_due(now)
     local due = {}
     local heap = self.heap
-    -- 先推进/重排最小堆，再统一通过 fork 派发回调，避免回调内重入或让出阻塞泵循环。
+    -- 先推进/重排最小堆，再统一通过 fork 派发回调，避免回调内重入或让出阻塞泵循环；
+    -- 周期定时器若上一次回调仍在挂起执行（in_flight），本次跳过派发以防协程叠罗汉堆积。
     while #heap > 0 and heap[1].deadline <= now do
         local entry = heap_pop(heap)
         if entry then
+            local skip_reentry = entry.interval > 0 and entry.in_flight
             if entry.interval > 0 then
                 local next_deadline = entry.deadline + entry.interval
                 if next_deadline <= now then
@@ -296,7 +326,9 @@ function Timer:_dispatch_due(now)
                 entry.deadline = next_deadline
                 heap_push(heap, entry)
             end
-            due[#due + 1] = entry
+            if not skip_reentry then
+                due[#due + 1] = entry
+            end
         end
     end
 
@@ -306,6 +338,8 @@ function Timer:_dispatch_due(now)
         end
         local entry = due[i]
         if not entry.cancelled then
+            entry.in_flight = true
+            self.in_flight_count = self.in_flight_count + 1
             self:_fork(function()
                 self:_fire(entry)
             end)
@@ -395,6 +429,7 @@ function Timer:_schedule(delay_ticks, interval_ticks, target, method, ...)
         args = table.pack(...),
         heap_index = 0,
         cancelled = false,
+        in_flight = false,
     }
 
     self.entries[id] = entry
@@ -461,19 +496,65 @@ function Timer:cancel(id)
     return true
 end
 
----关闭定时器并清理所有未触发与待派发回调，唤醒睡眠中的泵协程使其正常退出。
-function Timer:close()
-    if self.closed then
-        return
+---关闭定时器并清理所有未触发与待派发回调，唤醒睡眠中的泵协程使其正常退出；
+---若传入 `wait_timeout_sec > 0`，则最多等待该时长让在途回调协程自然排空，超时仍有残留则记告警。
+---@param wait_timeout_sec number?
+---@return integer remaining_in_flight
+function Timer:close(wait_timeout_sec)
+    if wait_timeout_sec ~= nil then
+        assert(
+            is_finite_number(wait_timeout_sec) and wait_timeout_sec >= 0 and wait_timeout_sec <= MAX_DELAY_SEC,
+            "wait_timeout_sec 必须是非负有限数字或 nil"
+        )
     end
-    self.closed = true
-    for _, entry in pairs(self.entries) do
-        entry.cancelled = true
-        entry.heap_index = 0
+    if not self.closed then
+        self.closed = true
+        for _, entry in pairs(self.entries) do
+            entry.cancelled = true
+            entry.heap_index = 0
+        end
+        self.heap = {}
+        self.entries = {}
+        self:_wake_pump()
     end
-    self.heap = {}
-    self.entries = {}
-    self:_wake_pump()
+
+    if wait_timeout_sec ~= nil and wait_timeout_sec > 0 and self.in_flight_count > 0 then
+        local deadline = self:_now() + sec_to_ticks(wait_timeout_sec)
+        while self.in_flight_count > 0 do
+            local remaining = deadline - self:_now()
+            if remaining <= 0 then
+                break
+            end
+            if remaining > self.max_sleep_ticks then
+                remaining = self.max_sleep_ticks
+            end
+            local token = {}
+            self.drain_waiters[#self.drain_waiters + 1] = token
+            self:_sleep(remaining, token)
+            -- 移除未消耗的令牌（例如因超时自然醒来时）
+            for i = #self.drain_waiters, 1, -1 do
+                if self.drain_waiters[i] == token then
+                    table.remove(self.drain_waiters, i)
+                    break
+                end
+            end
+        end
+        if self.in_flight_count > 0 then
+            require("log").warn(
+                self.log_tag,
+                "close",
+                "定时器关闭超时，仍有在途回调未退出 in_flight=%d",
+                self.in_flight_count
+            )
+        end
+    end
+    return self.in_flight_count
+end
+
+---返回当前正在执行的在途回调协程数量。
+---@return integer
+function Timer:in_flight()
+    return self.in_flight_count
 end
 
 ---返回当前最小堆中待调度的定时器数量。

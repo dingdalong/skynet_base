@@ -1,0 +1,441 @@
+local Scope = require("testkit.modules")
+local base_error = require("base_error")
+local Loader = require("config.loader")
+
+---构造内存仿真 Redis 客户端，覆盖键值、集合、哈希、pipeline、Lua 解锁/续期脚本。
+local function make_fake_redis()
+    local kv = {}
+    local sets = {}
+    local hashes = {}
+    local ttls = {}
+    local disconnected = false
+    local pings = 0
+
+    local db = {}
+    function db:ping()
+        pings = pings + 1
+        return "PONG"
+    end
+
+    function db:disconnect()
+        disconnected = true
+    end
+
+    function db:get(key)
+        return kv[key]
+    end
+
+    function db:set(key, val, mode, exp_unit, ttl)
+        if mode == "NX" and kv[key] ~= nil then
+            return nil
+        end
+        kv[key] = tostring(val)
+        if exp_unit == "EX" or exp_unit == "PX" then
+            ttls[key] = ttl
+        end
+        return "OK"
+    end
+
+    function db:setex(key, ttl, val)
+        kv[key] = tostring(val)
+        ttls[key] = ttl
+        return "OK"
+    end
+
+    function db:setnx(key, val)
+        if kv[key] ~= nil then
+            return 0
+        end
+        kv[key] = tostring(val)
+        return 1
+    end
+
+    function db:del(...)
+        local removed = 0
+        for i = 1, select("#", ...) do
+            local k = select(i, ...)
+            if kv[k] ~= nil or sets[k] ~= nil or hashes[k] ~= nil then
+                kv[k], sets[k], hashes[k], ttls[k] = nil, nil, nil, nil
+                removed = removed + 1
+            end
+        end
+        return removed
+    end
+
+    function db:exists(key)
+        return kv[key] ~= nil or sets[key] ~= nil or hashes[key] ~= nil
+    end
+
+    function db:expire(key, ttl)
+        if kv[key] == nil then
+            return 0
+        end
+        ttls[key] = ttl
+        return 1
+    end
+
+    function db:pexpire(key, ttl_ms)
+        if kv[key] == nil then
+            return 0
+        end
+        ttls[key] = ttl_ms
+        return 1
+    end
+
+    function db:ttl(key)
+        return ttls[key] or -1
+    end
+
+    function db:pttl(key)
+        return ttls[key] or -1
+    end
+
+    function db:incr(key)
+        local next_v = (tonumber(kv[key]) or 0) + 1
+        kv[key] = tostring(next_v)
+        return next_v
+    end
+
+    function db:incrby(key, delta)
+        local next_v = (tonumber(kv[key]) or 0) + delta
+        kv[key] = tostring(next_v)
+        return next_v
+    end
+
+    function db:decr(key)
+        local next_v = (tonumber(kv[key]) or 0) - 1
+        kv[key] = tostring(next_v)
+        return next_v
+    end
+
+    function db:mget(...)
+        local res = {}
+        for i = 1, select("#", ...) do
+            res[i] = kv[select(i, ...)]
+        end
+        return res
+    end
+
+    function db:pipeline(ops, resp)
+        for _, op in ipairs(ops) do
+            local cmd = string.lower(op[1])
+            local out = self[cmd](self, table.unpack(op, 2))
+            if resp then
+                resp[#resp + 1] = { ok = true, out = out }
+            end
+        end
+        return true, resp
+    end
+
+    function db:hset(key, ...)
+        hashes[key] = hashes[key] or {}
+        local added = 0
+        local argc = select("#", ...)
+        for i = 1, argc, 2 do
+            local f = select(i, ...)
+            local v = select(i + 1, ...)
+            if hashes[key][f] == nil then
+                added = added + 1
+            end
+            hashes[key][f] = tostring(v)
+        end
+        return added
+    end
+
+    function db:hget(key, field)
+        return hashes[key] and hashes[key][field] or nil
+    end
+
+    function db:sadd(key, ...)
+        sets[key] = sets[key] or {}
+        local added = 0
+        for i = 1, select("#", ...) do
+            local m = tostring(select(i, ...))
+            if not sets[key][m] then
+                sets[key][m] = true
+                added = added + 1
+            end
+        end
+        return added
+    end
+
+    function db:srem(key, ...)
+        if not sets[key] then
+            return 0
+        end
+        local removed = 0
+        for i = 1, select("#", ...) do
+            local m = tostring(select(i, ...))
+            if sets[key][m] then
+                sets[key][m] = nil
+                removed = removed + 1
+            end
+        end
+        return removed
+    end
+
+    function db:sismember(key, m)
+        return sets[key] ~= nil and sets[key][tostring(m)] == true
+    end
+
+    function db:eval(script, numkeys, ...)
+        assert(numkeys == 1)
+        local key, token, ttl_ms = ...
+        if script:find("DEL", 1, true) then
+            if kv[key] == token then
+                kv[key] = nil
+                ttls[key] = nil
+                return 1
+            end
+            return 0
+        end
+        if script:find("PEXPIRE", 1, true) then
+            if kv[key] == token then
+                ttls[key] = ttl_ms
+                return 1
+            end
+            return 0
+        end
+        return nil
+    end
+
+    return {
+        db = db,
+        kv = kv,
+        ttls = ttls,
+        is_disconnected = function() return disconnected end,
+        pings = function() return pings end,
+    }
+end
+
+describe("redis.base 与 helper.redis_lock", function()
+    local scope
+    local RedisBase
+    local RedisLock
+
+    before_each(function()
+        scope = Scope.new({
+            ["redis.base"] = false,
+            ["helper.redis_lock"] = false,
+            log = false,
+            skynet = {
+                error = function() end,
+            },
+        })
+        RedisBase = require("redis.base")
+        RedisLock = require("helper.redis_lock")
+    end)
+
+    after_each(function()
+        scope:restore()
+    end)
+
+    it("config.loader 校验单机与集群 Redis 配置", function()
+        local base_common = {
+            worker_thread = 4,
+            runtime = {
+                control_dir = "/tmp",
+                base_root = "./",
+                skynet_root = "./3rd/skynet/",
+            },
+            redis = Loader.redis({ key_prefix = "game:" }),
+        }
+        local built = Loader.build(base_common)
+        assert.are.equal("127.0.0.1", built.redis.host)
+        assert.are.equal(6379, built.redis.port)
+        assert.are.equal("redis.base", built.redis.service)
+        assert.are.equal("game:", built.redis.key_prefix)
+
+        local cluster_cfg = Loader.build(base_common, {
+            redis = {
+                cluster_nodes = { "10.0.0.1:6379", "10.0.0.2:6379" },
+            },
+        })
+        assert.same({ "10.0.0.1:6379", "10.0.0.2:6379" }, cluster_cfg.redis.cluster_nodes)
+
+        assert.has_error(function()
+            Loader.build(base_common, { redis = { port = 70000 } })
+        end)
+        assert.has_error(function()
+            Loader.build(base_common, { redis = { key_prefix = "bad prefix" } })
+        end)
+        assert.has_error(function()
+            Loader.build(base_common, { redis = { cluster_nodes = { "not_an_endpoint" } } })
+        end)
+    end)
+
+    it("redis.base 支持前缀、基础读写、pipeline msetex、原子锁与优雅关闭", function()
+        local fake = make_fake_redis()
+        local connect_conf
+        local svc = RedisBase:new()
+        svc:init({
+            deps = {
+                cfg = {
+                    redis = {
+                        host = "127.0.0.1",
+                        port = 6379,
+                        db = 2,
+                        password = "secret",
+                        keepalive_sec = 0,
+                        key_prefix = "s1:",
+                    },
+                },
+                redis = {
+                    connect = function(conf)
+                        connect_conf = conf
+                        return fake.db
+                    end,
+                },
+            },
+        })
+
+        assert.are.equal("127.0.0.1", connect_conf.host)
+        assert.are.equal(6379, connect_conf.port)
+        assert.are.equal(2, connect_conf.db)
+        assert.are.equal("secret", connect_conf.auth)
+        assert.are.equal("PONG", svc:ping({}))
+
+        svc:set({}, "k1", "v1")
+        assert.are.equal("v1", fake.kv["s1:k1"])
+        assert.are.equal("v1", svc:get({}, "k1"))
+        assert.is_true(svc:exists({}, "k1"))
+        assert.is_false(svc:setnx({}, "k1", "v2", 30))
+        assert.is_true(svc:setnx({}, "k2", "v2", 30))
+        assert.are.equal(30, fake.ttls["s1:k2"])
+
+        assert.is_true(svc:msetex({}, { p1 = "a", p2 = "b" }, 120))
+        assert.same({ "a", "b" }, svc:mget({}, { "p1", "p2" }))
+
+        assert.are.equal(1, svc:sadd({}, "names", "Alice"))
+        assert.are.equal(0, svc:sadd({}, "names", "Alice"))
+        assert.is_true(svc:sismember({}, "names", "Alice"))
+        assert.are.equal(1, svc:srem({}, "names", "Alice"))
+        assert.is_false(svc:sismember({}, "names", "Alice"))
+
+        assert.are.equal(1, svc:hset({}, "h1", "lv", 10))
+        assert.are.equal("10", svc:hget({}, "h1", "lv"))
+        assert.are.equal(1, svc:incr({}, "cnt"))
+        assert.are.equal(6, svc:incrby({}, "cnt", 5))
+        assert.are.equal(5, svc:decr({}, "cnt"))
+
+        -- 原子锁：抢占、互斥、错 token 拒绝续期/解锁、正确 token 续期并解锁
+        assert.is_true(svc:lock({}, "login:acc1", "tok-1", 5000))
+        assert.is_false(svc:lock({}, "login:acc1", "tok-2", 5000))
+        assert.is_false(svc:renew_lock({}, "login:acc1", "tok-2", 9000))
+        assert.is_false(svc:unlock({}, "login:acc1", "tok-2"))
+        assert.is_true(svc:renew_lock({}, "login:acc1", "tok-1", 9000))
+        assert.are.equal(9000, fake.ttls["s1:login:acc1"])
+        assert.is_true(svc:unlock({}, "login:acc1", "tok-1"))
+        assert.is_true(svc:lock({}, "login:acc1", "tok-2", 5000))
+
+        assert.is_true(svc:close())
+        assert.is_true(fake.is_disconnected())
+    end)
+
+    it("redis.base 支持 Cluster 模式初始化、按槽分组 msetex 与关闭清理", function()
+        local conn_a = make_fake_redis()
+        local conn_b = make_fake_redis()
+        local closed_cluster = false
+        local startup_seen
+
+        local cluster_client = {
+            connections = { a = conn_a.db, b = conn_b.db },
+            keyslot = function(_, k)
+                return k:find("a", 1, true) and 1 or 2
+            end,
+            get_connection_by_slot = function(_, slot)
+                return slot == 1 and conn_a.db or conn_b.db
+            end,
+            get = function(_, k)
+                return conn_a.kv[k] or conn_b.kv[k]
+            end,
+            close_all_connection = function()
+                closed_cluster = true
+            end,
+        }
+
+        local svc = RedisBase:new()
+        svc:init({
+            deps = {
+                cfg = {
+                    redis = {
+                        cluster_nodes = { "10.0.0.1:6379", "10.0.0.2:6379" },
+                        keepalive_sec = 0,
+                        key_prefix = "c:",
+                    },
+                },
+                rediscluster = {
+                    new = function(nodes)
+                        startup_seen = nodes
+                        return cluster_client
+                    end,
+                },
+            },
+        })
+
+        assert.is_true(svc.is_cluster)
+        assert.same({
+            { host = "10.0.0.1", port = 6379 },
+            { host = "10.0.0.2", port = 6379 },
+        }, startup_seen)
+
+        assert.is_true(svc:msetex({}, { alpha = "1", beta = "2", zzz = "3" }, 60))
+        assert.same({ "1", "3" }, svc:mget({}, { "alpha", "zzz" }))
+        assert.is_true(svc:close())
+        assert.is_true(closed_cluster)
+    end)
+
+    it("helper.redis_lock 通过 <close> 守卫确定性解锁，区分锁冲突与 RPC 故障", function()
+        local fake = make_fake_redis()
+        local svc = RedisBase:new()
+        svc:init({
+            deps = {
+                cfg = { redis = { host = "127.0.0.1", port = 6379, keepalive_sec = 0 } },
+                redis = { connect = function() return fake.db end },
+            },
+        })
+
+        local rpc_fail = false
+        local mock_rpc = {
+            call_timeout = function(_addr, _ticks, cmd, ...)
+                if rpc_fail then
+                    return base_error.timeout
+                end
+                return base_error.succ, svc[cmd](svc, {}, ...)
+            end,
+        }
+
+        -- 正常块结束自动释放
+        do
+            local guard <close>, token = RedisLock.acquire("login:u1", 5000, { rpc = mock_rpc })
+            assert.is_not_nil(guard)
+            assert.is_string(token)
+            assert.is_true(guard:is_held())
+
+            -- 竞争者拿不到锁，返回 "locked"
+            local g2, err2 = RedisLock.acquire("login:u1", 5000, { rpc = mock_rpc })
+            assert.is_nil(g2)
+            assert.are.equal("locked", err2)
+
+            assert.is_true(guard:renew(8000))
+            assert.are.equal(8000, fake.ttls["login:u1"])
+        end
+        assert.is_nil(fake.kv["login:u1"])
+
+        -- 临界区抛异常依然经 <close> 确定性解锁
+        local ok = pcall(function()
+            RedisLock.with_lock("login:u2", 5000, function(guard)
+                assert.is_true(guard:is_held())
+                error("critical failure")
+            end, { rpc = mock_rpc })
+        end)
+        assert.is_false(ok)
+        assert.is_nil(fake.kv["login:u2"])
+
+        -- Redis RPC 故障返回 "rpc_failed"
+        rpc_fail = true
+        local g3, err3 = RedisLock.acquire("login:u3", 5000, { rpc = mock_rpc })
+        assert.is_nil(g3)
+        assert.are.equal("rpc_failed", err3)
+    end)
+end)

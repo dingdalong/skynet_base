@@ -6,17 +6,18 @@
 
 | 场景 | 用什么 | 源码（以源码为准） |
 | --- | --- | --- |
-| CSPRNG 随机数、SHA-256、HMAC-SHA256、scrypt、Hex、常量比对 | `require("helper.crypto")` | [crypto.lua](../src/lualib/helper/crypto.lua) |
+| CSPRNG 随机数、SHA-256、HMAC-SHA256、scrypt、RSA/ECDSA PEM 验签、AES-GCM、Base64/Hex、常量比对 | `require("helper.crypto")` | [crypto.lua](../src/lualib/helper/crypto.lua) |
 | 确定性 32 位 FNV-1a 哈希 | `require("helper.hash").fnv1a32` | [hash.lua](../src/lualib/helper/hash.lua) |
-| 单泵最小堆定时器（兼容热修动态查找） | `require("helper.timer")` | [timer.lua](../src/lualib/helper/timer.lua) |
+| 单泵最小堆定时器（兼容热修、周期非重入保护与在途追踪） | `require("helper.timer")` | [timer.lua](../src/lualib/helper/timer.lua) |
 | 按键串行执行队列与 `try_run` 背压 | `require("helper.keyed_queue")` | [keyed_queue.lua](../src/lualib/helper/keyed_queue.lua) |
 | 单调时钟令牌桶限流器 | `require("helper.token_bucket")` | [token_bucket.lua](../src/lualib/helper/token_bucket.lua) |
-| 快照安全、热修兼容的事件总线 | `require("helper.event_bus")` | [event_bus.lua](../src/lualib/helper/event_bus.lua) |
+| 快照安全、热修兼容的事件总线（含 `once`） | `require("helper.event_bus")` | [event_bus.lua](../src/lualib/helper/event_bus.lua) |
+| 基于 Redis 的 `<close>` 分布式锁守卫 | `require("helper.redis_lock")` | [redis_lock.lua](../src/lualib/helper/redis_lock.lua) |
 | 内部 HTTP 路由、HTTP 服务与 Prometheus 指标 | `helper.http_router` / `http_server` / `metrics` | 详见 [内部 HTTP 服务、指标采集与日志分级](http-and-metrics.md) |
 | 加载、共享与编解码 Protobuf | `require("helper.protobuf")` | [protobuf.lua](../src/lualib/helper/protobuf.lua) |
 | 多实例工作服务轮询 / 按键一致性路由 | `require("helper.service_pool")` | [service_pool.lua](../src/lualib/helper/service_pool.lua) |
 | 读取镜像盖章后的发布号 | `require("helper.node_version").read` | [node_version.lua](../src/lualib/helper/node_version.lua) |
-| 共享原生加密 C 模块 | `skynet_crypto` | [crypto.c](../native/crypto.c) |
+| 共享原生加密 C 模块与 `lua-utf8` 扩展 | `skynet_crypto`、`require("lua-utf8")` | [crypto.c](../native/crypto.c) · [toolchain.mk](../toolchain.mk) |
 | 唯一路径真源与测试路径展开 | `etc/config.path`、`etc/export_path.lua` | [config.path](../etc/config.path) · [export_path.lua](../etc/export_path.lua) |
 | 构建期校验与环境脚本 | `env-images`、`check_modules`、`stamp-version`、`check-submodules`、`console` | [env-images.sh](../deploy/env-images.sh) · [check_modules.lua](../deploy/check_modules.lua) · [stamp-version.sh](../deploy/stamp-version.sh) · [check-submodules.sh](../deploy/check-submodules.sh) · [console.sh](../deploy/console.sh) |
 | 离线单测打桩与基础集成断言 | `testkit.modules`、`testkit.support` | [modules.lua](../tests/testkit/modules.lua) · [support.lua](../tests/testkit/support.lua) |
@@ -26,12 +27,13 @@
 
 ## 一、常用工具与原生层使用边界
 
-- **优先用 Lua 封装层**：加解密、摘要与 RFC 2104 `hmac_sha256` / `hmac_sha256_hex` 统一走 `helper.crypto`（不直接拼底层 C 模块与 `client.crypt`）。
+- **优先用 Lua 封装层**：加解密、摘要、RSA/ECDSA PEM 验签（`sign_pem`/`verify_pem`）、AES-GCM（`aes_gcm_encrypt`/`aes_gcm_decrypt`）与 RFC 2104 `hmac_sha256` 统一走 `helper.crypto`（不直接拼底层 C 模块与 `client.crypt`）；Unicode 显示宽度（`width`）、安全截断（`sub`）与大小写折叠（`fold`）通过 `require("lua-utf8")` 使用预编译的 `luautf8` 扩展。
 - **定时、并发串行与事件解耦边界**：
-  - `helper.timer` 使用单个 `skynet.fork` 泵循环 + 独立令牌 `skynet.sleep(chunk_ticks, token)` / `skynet.wakeup(token)`（分片整数 tick 防 `int32` 溢出），回调通过 `target[method]` 动态查找以兼容热修，服务关闭时务必调用 `timer:close()`。
+  - `helper.timer` 使用单个 `skynet.fork` 泵循环 + 独立令牌 `skynet.sleep(chunk_ticks, token)` / `skynet.wakeup(token)`（分片整数 tick 防 `int32` 溢出），回调通过 `target[method]` 动态查找以兼容热修；`every` 周期任务内置 `in_flight` 非重入保护防止慢回调叠协程，`close(wait_timeout_sec?)` 支持有界等待在途回调排空。
   - `helper.keyed_queue` 基于 `skynet.queue` + 引用计数 + 共享 `<close>` 守卫实现按键串行化；`try_run` 按 `max_pending` 提供非阻塞背压且豁免同协程重入，**严禁**对等待队列加超时（否则破坏 `skynet.queue` 内部队列导致永久死锁）。
   - `helper.token_bucket` 默认使用 `skynet.now() / 100` 单调时钟并对回退 `dt` 钳制为 0，切勿混用墙上时间 `os.time()`。
-  - `helper.event_bus` 在 `emit` 时遍历快照并检查 `active` 标记，支持派发中途安全 `off` / `off_target` / `clear`，所有回调经 `xpcall` 隔离并按 `target[method]` 动态查找。
+  - `helper.event_bus` 在 `emit` 时遍历快照并检查 `active` 标记，支持 `once()` 一次性订阅（回调执行前即退订防递归重入）以及派发中途安全 `off` / `off_target` / `clear`，所有回调经 `xpcall` 隔离并按 `target[method]` 动态查找。
+- **出站 HTTPS 与 DNS 避坑（[SB-005](../LESSONS.md#sb-005)）**：Skynet 内置 `ltls.c` 不校服务端证书，且域名建连在网络线程同步阻塞 DNS；内网 IP HTTP 可直连，公网 HTTPS 域名须走本机 Sidecar 出口代理。
 - **Protobuf 只在主服务加载一次**：主服务调 `helper.protobuf.load(...)`，子服务调 `helper.protobuf.attach()` 接入共享只读 schema，避免每个服务 VM 重复解析 `.proto`。
 - **Skynet 内阻塞 I/O、进程派生与管道红线**：
   - 阻塞式 `io.popen`、`read`、`poll` 与 `wait` 会占住整个 Skynet 工作线程；服务内等待 I/O 须使用 Skynet 协程接口。

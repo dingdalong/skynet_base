@@ -1,6 +1,6 @@
-# 配置加载与 MongoDB 访问
+# 配置加载、MongoDB 与 Redis 访问
 
-本手册说明如何接入底座配置体系（`config.loader`），以及如何通过 `.database` 访问和扩展 MongoDB 服务。
+本手册说明如何接入底座配置体系（`config.loader`），以及如何通过 `.database` 访问/扩展 MongoDB 服务、通过 `.redis` 访问 Redis 服务与分布式锁。
 
 ## 能力与源码入口
 
@@ -8,6 +8,8 @@
 | --- | --- | --- |
 | 配置合并、环境变量读取与字段校验 | `require("config.loader")` | [loader.lua](../src/lualib/config/loader.lua) |
 | MongoDB 基础读写与子类继承基类 | `require("database.base")`（运行期注册为 `.database`） | [base.lua](../src/service/database/base.lua) |
+| Redis 单机/集群基础服务与原子锁命令 | `require("redis.base")`（运行期注册为 `.redis`） | [base.lua](../src/service/redis/base.lua) |
+| 基于 Redis 的 `<close>` 分布式锁守卫 | `require("helper.redis_lock")` | [redis_lock.lua](../src/lualib/helper/redis_lock.lua) |
 
 ---
 
@@ -25,14 +27,14 @@
 
 ### 可复用的校验器（都在 `loader.lua`）
 
-- 环境变量读取：`env`、`env_number`、`secret_file(env_name, opts?)`（支持 `required`/`field`，自动去除末尾 `CRLF` 并拦截空密钥文件）、`cluster_peer`、`mongo_database_env`（空字符串自动视为 `nil`）；底座 `base_env()` 同时支持 `NODE_CONTROL_DIR`、`SKYNET_DEBUG_CONSOLE_PORT` 与 `SKYNET_LOG_LEVEL`。
+- 环境变量读取：`env`、`env_number`、`secret_file(env_name, opts?)`（支持 `required`/`field`，自动去除末尾 `CRLF` 并拦截空密钥文件）、`cluster_peer`、`mongo_database_env`、`redis_env`（支持 `REDIS_HOST`/`REDIS_PORT`/`REDIS_DB`/`REDIS_USERNAME`/`REDIS_PASSWORD_FILE`/`REDIS_CLUSTER_NODES`/`REDIS_KEY_PREFIX`，空字符串自动视为 `nil`）；底座 `base_env()` 同时支持 `NODE_CONTROL_DIR`、`SKYNET_DEBUG_CONSOLE_PORT` 与 `SKYNET_LOG_LEVEL`。
 - 类型与格式校验：`integer_field`、`string_field`、`table_field`、`boolean_field`、`endpoint_field`（`host:port`）、`safe_absolute_path`（禁 `..`）；`runtime.log_level` 默认 `"info"`，仅允许 `"debug"|"info"|"warn"|"error"`。
 - 单元测试直接调用纯函数 `loader.build(common, override, schema, env)`，无需污染进程环境变量。
 
 ### 红线
 
 - **`os.getenv` 与 `skynet.getenv` 只准出现在 `etc/cfg/` 和 `config.loader`**，业务服务一律通过 `require("etc.cfg")` 读取已校验配置。
-- 底座公共配置段（`runtime`、`database`、`worker_thread`、`cluster`）由 `config.loader` 统一校验，各项目不要重复写校验逻辑。
+- 底座公共配置段（`runtime`、`database`、`redis`、`worker_thread`、`cluster`）由 `config.loader` 统一校验，各项目不要重复写校验逻辑。
 
 ---
 
@@ -50,10 +52,18 @@
 基类默认 `initial_collection = nil`（仅校验连接与认证，不假定任何具体集合名）。当节点需要**预建集合/自定义索引**（唯一索引、TTL 索引）或**带校验的原子更新命令**时：
 
 1. 在本项目（或中间层）新建 `src/service/database/init.lua`（或子类模块），通过 `setmetatable(class(), { __index = Base })` 继承 `database.base`，并用元表继承 `Base.commands`。
-2. 覆盖 `initial_collection`，在 `init()` 中先调 `Base.init(self)` 再建集合与索引；可复用的保护方法（**不**加入 `Database.commands`）见 [base.lua](../src/service/database/base.lua) 中的 `ensure_collection`、`ensure_indexes(collection, indexes)`（使用 `bson.encode_order` 保证复合索引字段顺序确定，拒绝无序多键 map，支持 `unique`、`name`、`sparse`、`expireAfterSeconds` TTL 与 `writeConcern`）、`write`、`get_collection`、`collect`。
+2. 覆盖 `initial_collection`，在 `init()` 中先调 `Base.init(self)` 再建集合与索引；可复用的保护方法（**不**加入 `Database.commands`）见 [base.lua](../src/service/database/base.lua) 中的 `ensure_collection`、`ensure_indexes(collection, indexes)`（使用 `bson.encode_order` 保证复合索引字段顺序确定，拒绝无序多键 map，支持 `unique`、`name`、`sparse`、`expireAfterSeconds` TTL、`partialFilterExpression` 与 `writeConcern`）、`write`、`get_collection`、`collect`。
 3. 在项目 `etc/cfg/common.lua` 将 `database.service` 设为对应服务模块名（例如 `"database"`）。
 
 ### 避坑边界
 
 - 不要在日志里打印 MongoDB 原始报错详情（可能包含文档明文），基类只记录错误码。
 - 写库超时（`base_error.timeout`）不代表未落盘：需要幂等设计或脏标记回读对账，切勿盲目假定失败。
+
+---
+
+## 三、Redis 服务与 `<close>` 分布式锁
+
+- **接入方式**：在节点 `etc/cfg/common.lua` 合并 `loader.redis(opts?)`，在 `schema.lua` 合入 `loader.redis_env()`，启动时 `instance:launch(config.redis.service, 1, nil, ".redis")`。
+- **单机与集群透明切换**：配置 `redis.cluster_nodes`（`host:port` 数组）时自动启用 `skynet.db.redis.cluster`，否则以单机 `skynet.db.redis` 连接；均支持全局 `key_prefix` 自动加前缀、周期 `keepalive_sec` 心跳保活、批量 `msetex` 管道写入与关服优雅断连。
+- **原子分布式锁（`helper.redis_lock`）**：底层用 `SET key token NX PX ttl_ms` 抢锁，Lua 脚本比对 `token` 原子解锁/续期防误删他人锁；业务侧通过 `local guard <close>, err = RedisLock.acquire(key, ttl_ms)` 或 `RedisLock.with_lock(...)` 持有锁，清晰区分 `"locked"`（锁冲突）与 `"rpc_failed"`（Redis 不可用），异常退出时由 Lua 5.5 `<close>` 确定性解锁。

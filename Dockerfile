@@ -32,6 +32,7 @@ COPY src/lualib ./src/lualib
 COPY src/clusteragent.lua src/clustersender.lua ./src/
 COPY src/service/init.lua ./src/service/init.lua
 COPY src/service/database ./src/service/database
+COPY src/service/redis ./src/service/redis
 COPY deploy/check_modules.lua deploy/stamp-version.sh ./deploy/
 ENTRYPOINT ["../skynet_base/3rd/skynet/skynet"]
 

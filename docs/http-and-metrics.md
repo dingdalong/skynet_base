@@ -11,7 +11,7 @@
 | Prometheus 指标注册、结构化导出、多源合并与文本渲染 | `require("helper.metrics")` | [metrics.lua](../src/lualib/helper/metrics.lua) |
 | 单服务内建指标与日志分级命令 | `Service` 内建 `metrics`、`set_log_level` | [service.lua](../src/lualib/base/service.lua) |
 | 全节点并行指标聚合与日志级别广播 | `Node:metrics`、`Node:set_log_level` | [node.lua](../src/lualib/base/node.lua) |
-| 分级日志与动态切换 | `require("log")`：`debug`/`info`/`warn`/`error`/`set_level`/`get_level` | [log.lua](../src/lualib/base/log.lua) |
+| 分级日志、动态切换与告警钩子 | `require("log")`：`debug`/`info`/`warn`/`error`/`set_level`/`set_alert_hook` | [log.lua](../src/lualib/base/log.lua) |
 
 ---
 
@@ -50,3 +50,4 @@
 - `require("log")` 提供 `debug`（10）、`info`（20，默认）、`warn`（30）、`error`（40）四个级别，被过滤日志在 `string.format` 前直接短路；`log._state` 在热更新时复用同一表引用以保留运行期级别。
 - 服务初始化时按 `params.log_level` → `etc.cfg.runtime.log_level`（对应环境变量 `SKYNET_LOG_LEVEL`）自动应用初始级别。
 - 调用 `.main` 的 `set_log_level` 命令可先更新 `.main` 并并行广播到全节点已注册服务，返回 `{ level, updated, failed }`。
+- 可通过 `log.set_alert_hook(fn)` 注册非让出告警钩子，在 `log.failure` 输出后触发（内置 `<close>` 防递归守卫并隔离钩子异常，钩子内严禁让出，建议仅 `skynet.send` 发往节点级告警聚合服务）。

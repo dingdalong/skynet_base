@@ -190,4 +190,29 @@ describe("log", function()
         log.debug("svc", "after_hotfix", "ok=%s", "true")
         assert.same({ "[svc] [DEBUG] after_hotfix ok=true" }, logs)
     end)
+
+    it("set_alert_hook 在 failure 时触发，防递归死循环并隔离钩子异常", function()
+        local alerted = {}
+        log.set_alert_hook(function(svc, method, err)
+            alerted[#alerted + 1] = { svc = svc, method = method, err = err }
+            -- 钩子内部再次触发 failure 不应递归重入
+            log.failure("alert", "inner", "recursive")
+        end)
+        assert.is_function(log.get_alert_hook())
+
+        log.failure("agent", "save", "db_down")
+        assert.are.equal(1, #alerted)
+        assert.same({ svc = "agent", method = "save", err = "db_down" }, alerted[1])
+
+        -- 钩子抛错时不外泄异常，记录到 skynet.error
+        log.set_alert_hook(function()
+            error("hook crashed")
+        end)
+        log.failure("login", "auth", "bad")
+        assert.matches("alert_hook 失败", logs[#logs])
+
+        log.set_alert_hook(nil)
+        assert.is_nil(log.get_alert_hook())
+        assert.has_error(function() log.set_alert_hook("not_fn") end)
+    end)
 end)

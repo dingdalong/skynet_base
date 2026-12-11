@@ -13,3 +13,6 @@
 [submodule "3rd/luaposix"]
 	path = 3rd/luaposix
 	url = https://github.com/luaposix/luaposix.git
+[submodule "3rd/luautf8"]
+	path = 3rd/luautf8
+	url = https://github.com/starwing/luautf8.git

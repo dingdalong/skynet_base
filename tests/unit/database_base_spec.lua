@@ -476,5 +476,32 @@ describe("database.base", function()
             assert.matches("code=85", tostring(err))
             assert.is_nil(tostring(err):find("private_detail", 1, true))
         end)
+
+        it("支持 partialFilterExpression 部分唯一索引并拦截非法类型", function()
+            db_service:ensure_indexes("players", {
+                {
+                    key = { { "name", 1 } },
+                    name = "name_partial_unique",
+                    unique = true,
+                    partialFilterExpression = { name = { ["$type"] = "string" } },
+                },
+            })
+            assert.are.equal(1, #run_calls)
+            local docs = run_calls[1][4]
+            assert.are.equal("name_partial_unique", docs[1].name)
+            assert.is_true(docs[1].unique)
+            assert.same({ name = { ["$type"] = "string" } }, docs[1].partialFilterExpression)
+
+            assert.has_error(function()
+                db_service:ensure_indexes("players", {
+                    { key = { { "name", 1 } }, partialFilterExpression = {} },
+                })
+            end)
+            assert.has_error(function()
+                db_service:ensure_indexes("players", {
+                    { key = { { "name", 1 } }, partialFilterExpression = "bad" },
+                })
+            end)
+        end)
     end)
 end)

@@ -8,6 +8,7 @@ for source in \
     3rd/lua-cjson/lua_cjson.c \
     3rd/lua-protobuf/pb.c \
     3rd/lfs/src/lfs.c \
+    3rd/luautf8/lutf8lib.c \
     3rd/luaposix/ext/posix/unistd.c
 do
     if [ ! -f "$source" ]; then

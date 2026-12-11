@@ -18,7 +18,7 @@
 | [开发模式、目录归纳与热修规范](docs/patterns.md) | 查运行目录与多层路径、决定代码放业务仓还是进底座、扩展 `preload/luaext`、选 `class()` 还是纯模块、写 Sumneko 注释、遵循热更新编码规范 |
 | [服务生命周期与节点内 RPC](docs/service-and-rpc.md) | 启动节点（含多实例 `index` 注入）、写标准 Skynet 服务、使用 `base_error`、发起节点内 `rpc.call*` 与防协程重入 |
 | [内部 HTTP 服务、指标采集与日志分级](docs/http-and-metrics.md) | 搭建轻量内部 HTTP 运维端点（`http_router`/`http_server`）、采集/合并/渲染 Prometheus 指标（`helper.metrics`、`Node:metrics`）与动态切换全节点日志级别 |
-| [配置加载与 MongoDB 访问](docs/config-and-database.md) | 接入 `config.loader` 配置与 `secret_file`/`runtime.log_level` 校验、通过 `.database` 读写/原子修改 MongoDB 或继承 `database.base` 建有序索引 |
+| [配置加载、MongoDB 与 Redis 访问](docs/config-and-database.md) | 接入 `config.loader` 配置与 `secret_file`/`runtime.log_level` 校验、通过 `.database` 读写/建索引，或通过 `.redis` 与 `helper.redis_lock` 使用 Redis 缓存与分布式锁 |
 | [集群通信与网络层](docs/network.md) | 配置必填 `cluster.auth`（`"none"` 或 `"allowlist"`）、统一本地/跨节点 `network.rpc`（含 `select_call` 与非让出 `send`）、大小包保序与断连重连 |
 | [通用工具库、原生 C 扩展与测试脚手架](docs/helpers-native-and-testing.md) | 查 `helper/*`（加密/HMAC/哈希/定时器/按键队列/令牌桶/事件总线/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、构建校验脚本、`testkit/*` 与 `project.mk` |
 | [最小三层起手骨架](examples/minimal/README.md) | 新建业务仓库（如游戏服/独立平台）时直接复制起步，含第 2 层领域中间层与第 3 层节点完整示例 |

@@ -485,4 +485,95 @@ describe("helper.timer", function()
         assert.is_false(timer:cancel(nil))
         assert.is_false(timer:cancel(999))
     end)
+
+    it("every 周期回调挂起超过间隔时自动跳过重入，绝不叠罗汉堆积协程", function()
+        local sched = make_scheduler()
+        local timer = Timer:new(sched.opts({ log_tag = "timer_reentry" }))
+        local started = 0
+        local finished = 0
+        local resume_token
+
+        local slow = {
+            work = function()
+                started = started + 1
+                resume_token = {}
+                -- 模拟回调内挂起等待外部 RPC（持续 35 ticks > interval 10 ticks）
+                sched.opts().sleep_fn(35, resume_token)
+                finished = finished + 1
+            end,
+        }
+
+        local id = timer:every(0.1, slow, "work")
+        -- t=10 首次触发并挂起
+        sched.advance(10)
+        assert.are.equal(1, started)
+        assert.are.equal(0, finished)
+        assert.are.equal(1, timer:in_flight())
+
+        -- t=20、t=30 周期到期，但前一次仍在挂起，应全部跳过不叠加新协程
+        sched.advance(25)
+        assert.are.equal(1, started)
+        assert.are.equal(0, finished)
+        assert.are.equal(1, timer:in_flight())
+
+        -- t=45 前一次挂起完成，in_flight 归零
+        sched.advance(10)
+        assert.are.equal(1, started)
+        assert.are.equal(1, finished)
+        assert.are.equal(0, timer:in_flight())
+
+        -- t=50 下一个周期恢复正常触发
+        sched.advance(5)
+        assert.are.equal(2, started)
+        assert.are.equal(1, timer:in_flight())
+
+        timer:cancel(id)
+        sched.advance(40)
+        assert.are.equal(2, finished)
+        assert.are.equal(0, timer:in_flight())
+    end)
+
+    it("close(wait_timeout_sec) 支持等待在途回调排空并在超时后记告警", function()
+        local sched = make_scheduler()
+        local timer = Timer:new(sched.opts({ log_tag = "timer_drain" }))
+        local done_flag = false
+        local holder = {
+            slow = function()
+                sched.opts().sleep_fn(20, {})
+                done_flag = true
+            end,
+        }
+
+        timer:after(0.1, holder, "slow")
+        sched.advance(10)
+        assert.are.equal(1, timer:in_flight())
+
+        local remaining
+        sched.opts().fork_fn(function()
+            remaining = timer:close(0.5)
+        end)
+        sched.advance(25)
+        assert.is_true(done_flag)
+        assert.are.equal(0, remaining)
+        assert.are.equal(0, #logs)
+
+        -- 超时未排空时返回残留数量并输出 WARN 日志
+        local timer2 = Timer:new(sched.opts({ log_tag = "timer_drain_timeout" }))
+        timer2:after(0.1, {
+            hang = function()
+                sched.opts().sleep_fn(100, {})
+            end,
+        }, "hang")
+        sched.advance(10)
+        assert.are.equal(1, timer2:in_flight())
+
+        local remaining2
+        sched.opts().fork_fn(function()
+            remaining2 = timer2:close(0.2)
+        end)
+        sched.advance(25)
+        assert.are.equal(1, remaining2)
+        assert.are.equal(1, #logs)
+        assert.matches("定时器关闭超时", logs[1])
+    end)
 end)

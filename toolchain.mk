@@ -2,9 +2,9 @@ LUA_DIR := $(abspath 3rd/skynet/3rd/lua)
 LUACLIB_DIR := $(abspath luaclib)
 MODULE_FLAGS := -O2 -Wall -fPIC -shared -pthread -I"$(LUA_DIR)"
 
-.PHONY: build skynet cjson protobuf lfs crypto
+.PHONY: build skynet cjson protobuf lfs luautf8 crypto
 
-build: skynet cjson protobuf lfs crypto
+build: skynet cjson protobuf lfs luautf8 crypto
 
 bin luaclib:
 	@mkdir -p "$@"
@@ -24,6 +24,9 @@ protobuf: | luaclib
 
 lfs: | luaclib
 	@$(CC) $(MODULE_FLAGS) 3rd/lfs/src/lfs.c -o luaclib/lfs.so
+
+luautf8: | luaclib
+	@$(CC) $(MODULE_FLAGS) 3rd/luautf8/lutf8lib.c -o luaclib/lua-utf8.so
 
 crypto: | luaclib
 	@$(CC) $(MODULE_FLAGS) -Wextra -Werror native/crypto.c -o luaclib/skynet_crypto.so -lcrypto
