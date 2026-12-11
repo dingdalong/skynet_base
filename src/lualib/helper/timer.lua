@@ -1,0 +1,476 @@
+local class = require("class")
+
+local TICKS_PER_SEC = 100
+-- 单次 skynet.sleep 上限（10,000 秒），远低于 C int32 溢出阈值（2147483647 ticks）。
+local DEFAULT_MAX_SLEEP_TICKS = 1000000
+local HARD_MAX_SLEEP_TICKS = 214748364
+local MAX_DELAY_SEC = 1e15
+
+---@class helper.TimerEntry
+---@field id integer 定时器唯一 ID
+---@field deadline integer 目标触发时刻（tick，10ms）
+---@field interval integer 周期触发间隔（tick），0 表示一次性定时器
+---@field target table 回调目标对象
+---@field method string 回调方法名（触发时在 target 上动态查找以兼容热修）
+---@field args table 打包的回调参数
+---@field heap_index integer 在最小堆中的 1-based 索引，0 表示不在堆中
+---@field cancelled boolean 是否已取消或随定时器关闭而失效
+
+---@class helper.TimerOptions
+---@field now_fn (fun(): integer)? 单调 tick 时钟（10ms），默认 `skynet.now`
+---@field sleep_fn (fun(ticks: integer, token: any): any)? 挂起函数，默认 `skynet.sleep`
+---@field wakeup_fn (fun(token: any): any)? 唤醒函数，默认 `skynet.wakeup`
+---@field fork_fn (fun(fn: fun()): any)? 协程派发函数，默认 `skynet.fork`
+---@field log_tag string? 异常日志来源标签，默认 `SERVICE_NAME or "timer"`
+---@field max_sleep_ticks integer? 单次睡眠分片上限（1..214748364），默认 1000000
+
+---@class helper.Timer
+---@field new fun(self: helper.Timer, opts?: helper.TimerOptions): helper.Timer
+---@field heap helper.TimerEntry[] 最小堆数组
+---@field entries table<integer, helper.TimerEntry> 活跃及在途已出堆但尚未执行的定时器索引
+---@field next_id integer 自增定时器 ID
+---@field closed boolean 是否已关闭
+---@field pump_running boolean 单泵循环协程是否存活
+---@field sleep_token table? 当前睡眠唤醒令牌，nil 表示泵未在 sleep 中
+---@field sleep_until integer? 当前睡眠计划醒来时刻（tick）
+---@field now_fn (fun(): integer)?
+---@field sleep_fn (fun(ticks: integer, token: any): any)?
+---@field wakeup_fn (fun(token: any): any)?
+---@field fork_fn (fun(fn: fun()): any)?
+---@field log_tag string
+---@field max_sleep_ticks integer
+local Timer = class()
+
+---@param value any
+---@return boolean
+local function is_finite_number(value)
+    return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+---将秒数安全转换为 Lua 整数 tick，避免浮点精度误差（如 0.14*100）与 Lua 5.5 浮点传参错误。
+---@param seconds number
+---@return integer
+local function sec_to_ticks(seconds)
+    local raw = seconds * TICKS_PER_SEC
+    local rounded = math.floor(raw + 0.5)
+    local ticks
+    if math.abs(raw - rounded) < 1e-9 then
+        ticks = rounded
+    else
+        ticks = math.ceil(raw)
+    end
+    local int_ticks = math.tointeger(ticks)
+    assert(int_ticks ~= nil, "定时时长超出整数 tick 范围")
+    return int_ticks
+end
+
+---@param a helper.TimerEntry
+---@param b helper.TimerEntry
+---@return boolean
+local function entry_less(a, b)
+    if a.deadline ~= b.deadline then
+        return a.deadline < b.deadline
+    end
+    return a.id < b.id
+end
+
+---@param heap helper.TimerEntry[]
+---@param idx integer
+local function heap_sift_up(heap, idx)
+    local entry = heap[idx]
+    while idx > 1 do
+        local parent_idx = idx // 2
+        local parent = heap[parent_idx]
+        if not entry_less(entry, parent) then
+            break
+        end
+        heap[idx] = parent
+        parent.heap_index = idx
+        idx = parent_idx
+    end
+    heap[idx] = entry
+    entry.heap_index = idx
+end
+
+---@param heap helper.TimerEntry[]
+---@param idx integer
+local function heap_sift_down(heap, idx)
+    local count = #heap
+    local entry = heap[idx]
+    while true do
+        local left = idx * 2
+        if left > count then
+            break
+        end
+        local smallest = left
+        local right = left + 1
+        if right <= count and entry_less(heap[right], heap[left]) then
+            smallest = right
+        end
+        if not entry_less(heap[smallest], entry) then
+            break
+        end
+        heap[idx] = heap[smallest]
+        heap[idx].heap_index = idx
+        idx = smallest
+    end
+    heap[idx] = entry
+    entry.heap_index = idx
+end
+
+---@param heap helper.TimerEntry[]
+---@param entry helper.TimerEntry
+local function heap_push(heap, entry)
+    local idx = #heap + 1
+    heap[idx] = entry
+    entry.heap_index = idx
+    heap_sift_up(heap, idx)
+end
+
+---@param heap helper.TimerEntry[]
+---@param entry helper.TimerEntry
+local function heap_remove(heap, entry)
+    local idx = entry.heap_index
+    if idx <= 0 then
+        return
+    end
+    local last_idx = #heap
+    local last = heap[last_idx]
+    heap[last_idx] = nil
+    entry.heap_index = 0
+    if idx < last_idx then
+        heap[idx] = last
+        last.heap_index = idx
+        local parent_idx = idx // 2
+        if parent_idx >= 1 and entry_less(last, heap[parent_idx]) then
+            heap_sift_up(heap, idx)
+        else
+            heap_sift_down(heap, idx)
+        end
+    end
+end
+
+---@param heap helper.TimerEntry[]
+---@return helper.TimerEntry?
+local function heap_pop(heap)
+    local top = heap[1]
+    if top then
+        heap_remove(heap, top)
+    end
+    return top
+end
+
+---@param opts helper.TimerOptions?
+function Timer:ctor(opts)
+    assert(opts == nil or type(opts) == "table", "opts 必须是 table 或 nil")
+    local now_fn = opts and opts.now_fn or nil
+    local sleep_fn = opts and opts.sleep_fn or nil
+    local wakeup_fn = opts and opts.wakeup_fn or nil
+    local fork_fn = opts and opts.fork_fn or nil
+    local log_tag = opts and opts.log_tag or nil
+    local max_sleep_ticks = opts and opts.max_sleep_ticks or DEFAULT_MAX_SLEEP_TICKS
+
+    assert(now_fn == nil or type(now_fn) == "function", "now_fn 必须是函数或 nil")
+    assert(sleep_fn == nil or type(sleep_fn) == "function", "sleep_fn 必须是函数或 nil")
+    assert(wakeup_fn == nil or type(wakeup_fn) == "function", "wakeup_fn 必须是函数或 nil")
+    assert(fork_fn == nil or type(fork_fn) == "function", "fork_fn 必须是函数或 nil")
+    assert(log_tag == nil or (type(log_tag) == "string" and log_tag ~= ""), "log_tag 必须是非空字符串或 nil")
+    assert(
+        type(max_sleep_ticks) == "number"
+        and math.type(max_sleep_ticks) == "integer"
+        and max_sleep_ticks >= 1
+        and max_sleep_ticks <= HARD_MAX_SLEEP_TICKS,
+        "max_sleep_ticks 必须是 1..214748364 范围内的整数"
+    )
+
+    self.heap = {}
+    self.entries = {}
+    self.next_id = 0
+    self.closed = false
+    self.pump_running = false
+    self.sleep_token = nil
+    self.sleep_until = nil
+    self.now_fn = now_fn
+    self.sleep_fn = sleep_fn
+    self.wakeup_fn = wakeup_fn
+    self.fork_fn = fork_fn
+    self.log_tag = log_tag or SERVICE_NAME or "timer"
+    self.max_sleep_ticks = max_sleep_ticks
+end
+
+---@return integer
+function Timer:_now()
+    local raw_now = self.now_fn and self.now_fn() or require("skynet").now()
+    assert(is_finite_number(raw_now), "now_fn 必须返回有限数字")
+    local int_now = math.floor(raw_now)
+    assert(math.type(int_now) == "integer", "tick 时钟值超出整数范围")
+    return int_now
+end
+
+---@param ticks integer
+---@param token table
+function Timer:_sleep(ticks, token)
+    if self.sleep_fn then
+        self.sleep_fn(ticks, token)
+    else
+        require("skynet").sleep(ticks, token)
+    end
+end
+
+---@param token table
+function Timer:_wakeup(token)
+    if self.wakeup_fn then
+        self.wakeup_fn(token)
+    else
+        require("skynet").wakeup(token)
+    end
+end
+
+---@param fn fun()
+function Timer:_fork(fn)
+    if self.fork_fn then
+        self.fork_fn(fn)
+    else
+        require("skynet").fork(fn)
+    end
+end
+
+function Timer:_wake_pump()
+    local token = self.sleep_token
+    if token then
+        self.sleep_token = nil
+        self:_wakeup(token)
+    end
+end
+
+function Timer:_ensure_pump()
+    if self.pump_running or self.closed or #self.heap == 0 then
+        return
+    end
+    self.pump_running = true
+    self:_fork(function()
+        self:_pump()
+    end)
+end
+
+---@param entry helper.TimerEntry
+function Timer:_fire(entry)
+    if entry.interval == 0 and self.entries[entry.id] == entry then
+        self.entries[entry.id] = nil
+    end
+    if self.closed or entry.cancelled then
+        return
+    end
+    local target = entry.target
+    local method = entry.method
+    local fn = target[method]
+    if type(fn) ~= "function" then
+        require("log").failure(
+            self.log_tag,
+            tostring(method),
+            string.format("定时器回调方法不存在 method=%s", tostring(method))
+        )
+        return
+    end
+    local args = entry.args
+    local ok, err = xpcall(fn, debug.traceback, target, table.unpack(args, 1, args.n))
+    if not ok then
+        require("log").failure(self.log_tag, method, err)
+    end
+end
+
+---@param now integer
+function Timer:_dispatch_due(now)
+    local due = {}
+    local heap = self.heap
+    -- 先推进/重排最小堆，再统一通过 fork 派发回调，避免回调内重入或让出阻塞泵循环。
+    while #heap > 0 and heap[1].deadline <= now do
+        local entry = heap_pop(heap)
+        if entry then
+            if entry.interval > 0 then
+                local next_deadline = entry.deadline + entry.interval
+                if next_deadline <= now then
+                    next_deadline = now + entry.interval
+                end
+                entry.deadline = next_deadline
+                heap_push(heap, entry)
+            end
+            due[#due + 1] = entry
+        end
+    end
+
+    for i = 1, #due do
+        if self.closed then
+            break
+        end
+        local entry = due[i]
+        if not entry.cancelled then
+            self:_fork(function()
+                self:_fire(entry)
+            end)
+        end
+    end
+end
+
+function Timer:_pump()
+    local ok, err = xpcall(function()
+        while not self.closed and #self.heap > 0 do
+            local now = self:_now()
+            local top = self.heap[1]
+            if top.deadline <= now then
+                self:_dispatch_due(now)
+            else
+                local wait_ticks = top.deadline - now
+                if wait_ticks > self.max_sleep_ticks then
+                    wait_ticks = self.max_sleep_ticks
+                end
+                local chunk_ticks = math.tointeger(wait_ticks) or math.floor(wait_ticks)
+                if chunk_ticks < 1 then
+                    chunk_ticks = 1
+                end
+                -- 每次睡眠使用独立令牌，避免连续 wakeup 在 Skynet wakeup_queue 中误唤醒下一次睡眠。
+                local token = {}
+                self.sleep_token = token
+                self.sleep_until = now + chunk_ticks
+                self:_sleep(chunk_ticks, token)
+                if self.sleep_token == token then
+                    self.sleep_token = nil
+                end
+                self.sleep_until = nil
+            end
+        end
+    end, debug.traceback)
+
+    self.sleep_token = nil
+    self.sleep_until = nil
+    self.pump_running = false
+
+    if not ok then
+        require("log").failure(self.log_tag, "pump", err)
+        if not self.closed and #self.heap > 0 then
+            self:_ensure_pump()
+        end
+    end
+end
+
+---@param delay_ticks integer
+---@param interval_ticks integer
+---@param target table
+---@param method string
+---@param ... any
+---@return integer id
+function Timer:_schedule(delay_ticks, interval_ticks, target, method, ...)
+    assert(not self.closed, "定时器已关闭")
+    assert(type(target) == "table", "定时器 target 必须是 table")
+    assert(type(method) == "string" and method ~= "", "定时器 method 必须是非空字符串")
+    assert(
+        type(target[method]) == "function",
+        string.format("定时器回调方法不存在 method=%s", method)
+    )
+
+    local id = self.next_id + 1
+    self.next_id = id
+
+    local now = self:_now()
+    ---@type helper.TimerEntry
+    local entry = {
+        id = id,
+        deadline = now + delay_ticks,
+        interval = interval_ticks,
+        target = target,
+        method = method,
+        args = table.pack(...),
+        heap_index = 0,
+        cancelled = false,
+    }
+
+    self.entries[id] = entry
+    heap_push(self.heap, entry)
+
+    if not self.pump_running then
+        self:_ensure_pump()
+    elseif self.sleep_token and (self.sleep_until == nil or entry.deadline < self.sleep_until) then
+        self:_wake_pump()
+    end
+
+    return id
+end
+
+---注册一次性延时定时器，返回定时器 ID。
+---@param delay_sec number 延时秒数（>= 0）
+---@param target table
+---@param method string
+---@param ... any
+---@return integer id
+function Timer:after(delay_sec, target, method, ...)
+    assert(
+        is_finite_number(delay_sec) and delay_sec >= 0 and delay_sec <= MAX_DELAY_SEC,
+        "delay_sec 必须是非负有限数字"
+    )
+    local delay_ticks = sec_to_ticks(delay_sec)
+    return self:_schedule(delay_ticks, 0, target, method, ...)
+end
+
+---注册周期定时器，返回定时器 ID。
+---@param interval_sec number 周期间隔秒数（> 0）
+---@param target table
+---@param method string
+---@param ... any
+---@return integer id
+function Timer:every(interval_sec, target, method, ...)
+    assert(
+        is_finite_number(interval_sec) and interval_sec > 0 and interval_sec <= MAX_DELAY_SEC,
+        "interval_sec 必须是大于 0 的有限数字"
+    )
+    local interval_ticks = sec_to_ticks(interval_sec)
+    if interval_ticks < 1 then
+        interval_ticks = 1
+    end
+    return self:_schedule(interval_ticks, interval_ticks, target, method, ...)
+end
+
+---取消指定 ID 的定时器（幂等），返回是否取消了活跃定时器。
+---@param id integer?
+---@return boolean cancelled
+function Timer:cancel(id)
+    if id == nil then
+        return false
+    end
+    local entry = self.entries[id]
+    if not entry then
+        return false
+    end
+    entry.cancelled = true
+    self.entries[id] = nil
+    local was_root = entry.heap_index == 1
+    if entry.heap_index > 0 then
+        heap_remove(self.heap, entry)
+    end
+    if self.sleep_token and (#self.heap == 0 or was_root) then
+        self:_wake_pump()
+    end
+    return true
+end
+
+---关闭定时器并清理所有未触发与待派发回调，唤醒睡眠中的泵协程使其正常退出。
+function Timer:close()
+    if self.closed then
+        return
+    end
+    self.closed = true
+    for _, entry in pairs(self.entries) do
+        entry.cancelled = true
+        entry.heap_index = 0
+    end
+    self.heap = {}
+    self.entries = {}
+    self:_wake_pump()
+end
+
+---返回当前最小堆中待调度的定时器数量。
+---@return integer
+function Timer:size()
+    return #self.heap
+end
+
+return Timer

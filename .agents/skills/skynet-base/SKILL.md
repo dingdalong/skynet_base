@@ -16,10 +16,11 @@ metadata:
 | 你要做什么 | 先读这份手册 |
 | --- | --- |
 | 运行入口、多层路径、决定代码放哪、扩展 `preload/luaext`、选 `class()`/继承、写 Sumneko 注释、热更新编码规范 | [patterns.md](../../../docs/patterns.md) |
-| 启动节点、写 Skynet 服务、用 `base_error`、节点内 `rpc.call*` 与防协程重入 | [service-and-rpc.md](../../../docs/service-and-rpc.md) |
-| 接入 `config.loader` 环境变量校验、通过 `.database` 读写或继承 `database.base` 建索引 | [config-and-database.md](../../../docs/config-and-database.md) |
-| 配置必填 `cluster.auth`（`"none"` / `"allowlist"`）、跨节点保序与断连重连 | [network.md](../../../docs/network.md) |
-| `helper/*`（加密/哈希/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、`testkit/*` 与 `project.mk` | [helpers-native-and-testing.md](../../../docs/helpers-native-and-testing.md) |
+| 启动节点（含多实例 `index`）、写 Skynet 服务、用 `base_error`、节点内 `rpc.call*` 与防协程重入 | [service-and-rpc.md](../../../docs/service-and-rpc.md) |
+| 内部 HTTP 路由/服务端（`http_router`/`http_server`）、Prometheus 指标（`helper.metrics`、`Node:metrics`）与日志分级广播 | [http-and-metrics.md](../../../docs/http-and-metrics.md) |
+| 接入 `config.loader`（含 `secret_file`/`runtime.log_level`）、通过 `.database` 读写/原子修改或继承 `database.base` 建有序索引 | [config-and-database.md](../../../docs/config-and-database.md) |
+| 配置必填 `cluster.auth`（`"none"` / `"allowlist"`）、统一本地/跨节点 `network.rpc`（`send`/`select_call`）、保序与断连重连 | [network.md](../../../docs/network.md) |
+| `helper/*`（加密/HMAC/哈希/定时器/按键队列/令牌桶/事件总线/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、`testkit/*` 与 `project.mk` | [helpers-native-and-testing.md](../../../docs/helpers-native-and-testing.md) |
 | 底座预制环境镜像、离线导出/导入、独立接入、构建期校验、排障与 Submodule 防分叉纪律 | [README.md](../../../README.md) |
 | 新建业务仓库、搭建三层领域中间层（`*_sdk`）或两层节点起手骨架 | [examples/minimal/README.md](../../../examples/minimal/README.md) |
 

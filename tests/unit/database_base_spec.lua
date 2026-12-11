@@ -1,0 +1,417 @@
+local Scope = require("testkit.modules")
+
+describe("database.base", function()
+    local scope
+    local Database
+    local db_service
+    local bson_null
+    local run_calls
+    local find_calls
+    local find_one_calls
+    local next_reply
+    local next_find_rows
+    local next_find_one_row
+
+    before_each(function()
+        bson_null = "\0\10"
+        run_calls = {}
+        find_calls = {}
+        find_one_calls = {}
+        next_reply = { ok = 1, n = 1, nModified = 1 }
+        next_find_rows = {}
+        next_find_one_row = nil
+
+        local bson_mock = {
+            null = bson_null,
+            encode = function(tbl)
+                return { __bson_encoded = tbl }
+            end,
+            encode_order = function(...)
+                return { __bson_ordered = table.pack(...) }
+            end,
+        }
+
+        scope = Scope.new({
+            ["database.base"] = false,
+            ["log"] = false,
+            ["bson"] = bson_mock,
+            ["skynet.db.mongo"] = {
+                client = function()
+                    return {
+                        getDB = function() return {} end,
+                        disconnect = function() end,
+                    }
+                end,
+            },
+            skynet = { error = function() end },
+        })
+
+        Database = require("database.base")
+        db_service = Database:new()
+        db_service.db = {
+            runCommand = function(_, ...)
+                run_calls[#run_calls + 1] = table.pack(...)
+                if type(next_reply) == "function" then
+                    return next_reply(...)
+                end
+                return next_reply
+            end,
+            getCollection = function(self, name)
+                -- 模拟 Skynet mongo 驱动回写 db[name] 的行为，验证 get_collection 保护字段不被覆盖
+                local col = {
+                    find = function(_, filter, projection)
+                        local record = {
+                            collection = name,
+                            filter = filter,
+                            projection = projection,
+                            sort = nil,
+                            skip = nil,
+                            limit = nil,
+                        }
+                        find_calls[#find_calls + 1] = record
+                        local idx = 0
+                        return {
+                            sort = function(cursor, spec)
+                                record.sort = spec
+                                return cursor
+                            end,
+                            skip = function(cursor, amount)
+                                record.skip = amount
+                                return cursor
+                            end,
+                            limit = function(cursor, amount)
+                                record.limit = amount
+                                return cursor
+                            end,
+                            hasNext = function()
+                                return idx < #next_find_rows
+                            end,
+                            next = function()
+                                idx = idx + 1
+                                return next_find_rows[idx]
+                            end,
+                            close = function() end,
+                        }
+                    end,
+                    findOne = function(_, filter, projection)
+                        find_one_calls[#find_one_calls + 1] = {
+                            collection = name,
+                            filter = filter,
+                            projection = projection,
+                        }
+                        return next_find_one_row
+                    end,
+                }
+                self[name] = col
+                return col
+            end,
+        }
+    end)
+
+    after_each(function()
+        scope:restore()
+    end)
+
+    it("命令白名单包含扩展数据命令，且不对外暴露保护方法 ensure_indexes", function()
+        for _, cmd in ipairs({
+            "find",
+            "find_one",
+            "insert",
+            "find_page",
+            "replace_one",
+            "store_fields",
+            "update_fields",
+            "delete_one",
+            "find_and_modify",
+        }) do
+            assert.is_true(Database.commands[cmd])
+        end
+        assert.is_nil(Database.commands.ensure_indexes)
+        assert.is_nil(Database.commands.ensure_collection)
+        assert.is_nil(Database.commands.write)
+    end)
+
+    describe("find_and_modify", function()
+        it("按白名单有序透传参数、附带 writeConcern 并将 bson.null 归一化为 nil", function()
+            next_reply = {
+                ok = 1,
+                value = bson_null,
+                lastErrorObject = { n = 0, updatedExisting = false },
+            }
+            local doc, meta = db_service:find_and_modify({}, "counters", {
+                query = { _id = "seq" },
+                update = { ["$inc"] = { value = 1 } },
+                upsert = true,
+                new = false,
+                fields = { value = 1 },
+                sort = { { "created_at", -1 }, { "_id", 1 } },
+            })
+            assert.is_nil(doc)
+            assert.same({ n = 0, updatedExisting = false }, meta)
+
+            assert.are.equal(1, #run_calls)
+            local call = run_calls[1]
+            assert.are.equal("findAndModify", call[1])
+            assert.are.equal("counters", call[2])
+            -- 检查有序拼装与 writeConcern
+            local kv = {}
+            for i = 3, call.n, 2 do
+                kv[call[i]] = call[i + 1]
+            end
+            assert.same({ _id = "seq" }, kv.query)
+            assert.same({ ["$inc"] = { value = 1 } }, kv.update)
+            assert.is_true(kv.upsert)
+            assert.is_false(kv.new)
+            assert.same({ value = 1 }, kv.fields)
+            assert.same(table.pack("created_at", -1, "_id", 1), kv.sort.__bson_ordered)
+            assert.same({ w = 1, j = true }, kv.writeConcern)
+
+            -- 命中文档时原样返回
+            next_reply = {
+                ok = 1,
+                value = { _id = "seq", value = 10 },
+                lastErrorObject = { n = 1, updatedExisting = true },
+            }
+            local updated, updated_meta = db_service:find_and_modify({}, "counters", {
+                query = { _id = "seq" },
+                update = { ["$inc"] = { value = 1 } },
+                new = true,
+            })
+            assert.same({ _id = "seq", value = 10 }, updated)
+            assert.same({ n = 1, updatedExisting = true }, updated_meta)
+
+            -- remove 模式
+            next_reply = { ok = 1, value = { _id = "job_1" } }
+            local removed = db_service:find_and_modify({}, "jobs", {
+                query = { status = "pending" },
+                remove = true,
+            })
+            assert.same({ _id = "job_1" }, removed)
+        end)
+
+        it("校验非法选项组合并在出错时仅暴露错误码不泄漏 errmsg 原文", function()
+            assert.has_error(function()
+                db_service:find_and_modify({}, "c", { query = {}, update = {}, bogus = true })
+            end)
+            assert.has_error(function()
+                db_service:find_and_modify({}, "c", { update = { ["$set"] = { a = 1 } } })
+            end)
+            assert.has_error(function()
+                db_service:find_and_modify({}, "c", { query = { _id = 1 } })
+            end)
+            assert.has_error(function()
+                db_service:find_and_modify({}, "c", { query = { _id = 1 }, update = {}, remove = true })
+            end)
+            assert.has_error(function()
+                db_service:find_and_modify({}, "c", { query = { _id = 1 }, remove = true, new = true })
+            end)
+            assert.has_error(function()
+                db_service:find_and_modify({}, "c", { query = { _id = 1 }, remove = true, upsert = true })
+            end)
+
+            next_reply = { ok = 0, code = 11000, errmsg = "E11000 duplicate secret_doc_text" }
+            local ok, err = pcall(db_service.find_and_modify, db_service, {}, "c", {
+                query = { _id = 1 },
+                update = { ["$set"] = { a = 1 } },
+            })
+            assert.is_false(ok)
+            assert.matches("code=11000", tostring(err))
+            assert.is_nil(tostring(err):find("secret_doc_text", 1, true))
+        end)
+    end)
+
+    describe("delete_one", function()
+        it("校验非空 filter 并按 limit=1 写入删除命令", function()
+            next_reply = { ok = 1, n = 1 }
+            local count = db_service:delete_one({}, "sessions", { _id = "s1" })
+            assert.are.equal(1, count)
+            assert.are.equal(1, #run_calls)
+            local call = run_calls[1]
+            assert.are.equal("delete", call[1])
+            assert.are.equal("sessions", call[2])
+            assert.are.equal("deletes", call[3])
+            assert.same({ q = { _id = "s1" }, limit = 1 }, call[4][1].__bson_encoded)
+            assert.are.equal("writeConcern", call[5])
+            assert.same({ w = 1, j = true }, call[6])
+
+            assert.has_error(function() db_service:delete_one({}, "sessions", {}) end)
+            assert.has_error(function() db_service:delete_one({}, "sessions", nil) end)
+            assert.has_error(function() db_service:delete_one({}, "", { _id = 1 }) end)
+        end)
+    end)
+
+    describe("store_fields 与 update_fields", function()
+        it("store_fields 保持默认 upsert=true 兼容并支持显式关闭 upsert", function()
+            next_reply = { ok = 1, n = 1, nModified = 1 }
+            local packed = table.pack(db_service:store_fields({}, "records", { _id = "k1" }, { val = 2 }))
+            assert.are.equal(1, packed.n)
+            assert.are.equal(1, packed[1])
+            assert.same({
+                q = { _id = "k1" },
+                u = { ["$set"] = { val = 2 } },
+                upsert = true,
+                multi = false,
+            }, run_calls[1][4][1].__bson_encoded)
+
+            db_service:store_fields({}, "records", { _id = "k1" }, { val = 3 }, { upsert = false })
+            assert.same({
+                q = { _id = "k1" },
+                u = { ["$set"] = { val = 3 } },
+                upsert = false,
+                multi = false,
+            }, run_calls[2][4][1].__bson_encoded)
+        end)
+
+        it("update_fields 默认 upsert=false 并返回 matched 与 modified", function()
+            next_reply = { ok = 1, n = 0, nModified = 0 }
+            local matched, modified = db_service:update_fields({}, "records", { _id = "k1", ver = 1 }, { ver = 2 })
+            assert.are.equal(0, matched)
+            assert.are.equal(0, modified)
+            assert.same({
+                q = { _id = "k1", ver = 1 },
+                u = { ["$set"] = { ver = 2 } },
+                upsert = false,
+                multi = false,
+            }, run_calls[1][4][1].__bson_encoded)
+
+            next_reply = { ok = 1, n = 2, nModified = 2 }
+            local m2, mod2 = db_service:update_fields(
+                {},
+                "records",
+                { group = "a" },
+                { active = false },
+                { multi = true }
+            )
+            assert.are.equal(2, m2)
+            assert.are.equal(2, mod2)
+            assert.is_true(run_calls[2][4][1].__bson_encoded.multi)
+
+            assert.has_error(function() db_service:update_fields({}, "records", {}, { a = 1 }) end)
+            assert.has_error(function() db_service:update_fields({}, "records", { _id = 1 }, {}) end)
+            assert.has_error(function()
+                db_service:update_fields({}, "records", { _id = 1 }, { a = 1 }, { unknown = true })
+            end)
+        end)
+    end)
+
+    describe("find_one 与 find", function()
+        it("兼容既有签名并支持 projection 以及 find 排序分页选项", function()
+            next_find_one_row = { _id = "u1", name = "alice" }
+            local row1 = db_service:find_one({}, "users", { _id = "u1" })
+            assert.same(next_find_one_row, row1)
+            assert.is_nil(find_one_calls[1].projection)
+
+            local row2 = db_service:find_one({}, "users", { _id = "u1" }, { _id = 0, name = 1 })
+            assert.same(next_find_one_row, row2)
+            assert.same({ _id = 0, name = 1 }, find_one_calls[2].projection)
+
+            next_find_rows = { { name = "alice" }, { name = "bob" } }
+            -- 兼容旧签名（无第 4 参数）
+            assert.same(next_find_rows, db_service:find({}, "users", { active = true }))
+            assert.is_nil(find_calls[1].projection)
+
+            -- 直接传入投影表
+            assert.same(next_find_rows, db_service:find({}, "users", { active = true }, { _id = 0, name = 1 }))
+            assert.same({ _id = 0, name = 1 }, find_calls[2].projection)
+
+            -- 传入选项表（projection + ordered sort + skip + limit）
+            db_service:find({}, "users", { active = true }, {
+                projection = { name = 1 },
+                sort = { { "score", -1 }, { "_id", 1 } },
+                skip = 5,
+                limit = 20,
+            })
+            assert.same({ name = 1 }, find_calls[3].projection)
+            assert.same(table.pack("score", -1, "_id", 1), find_calls[3].sort.__bson_ordered)
+            assert.are.equal(5, find_calls[3].skip)
+            assert.are.equal(20, find_calls[3].limit)
+
+            assert.has_error(function()
+                db_service:find({}, "users", {}, { limit = -1 })
+            end)
+            assert.has_error(function()
+                db_service:find({}, "users", {}, { skip = 1.5 })
+            end)
+        end)
+    end)
+
+    describe("ensure_indexes", function()
+        it("使用 bson.encode_order 构建确定性复合索引并支持 unique、sparse、TTL 与 writeConcern", function()
+            next_reply = { ok = 1, numIndexesAfter = 4 }
+            db_service:ensure_indexes("events", {
+                {
+                    keys = { { "tenant_id", 1 }, { "created_at", -1 } },
+                    name = "tenant_created",
+                    unique = true,
+                    sparse = true,
+                },
+                {
+                    { expire_at = 1 },
+                    expireAfterSeconds = 0,
+                },
+                {
+                    key = { code = 1 },
+                    unique = true,
+                },
+            })
+
+            assert.are.equal(1, #run_calls)
+            local call = run_calls[1]
+            assert.are.equal("createIndexes", call[1])
+            assert.are.equal("events", call[2])
+            assert.are.equal("indexes", call[3])
+            local docs = call[4]
+            assert.are.equal(3, #docs)
+
+            assert.same(table.pack("tenant_id", 1, "created_at", -1), docs[1].key.__bson_ordered)
+            assert.are.equal("tenant_created", docs[1].name)
+            assert.is_true(docs[1].unique)
+            assert.is_true(docs[1].sparse)
+
+            assert.same(table.pack("expire_at", 1), docs[2].key.__bson_ordered)
+            assert.are.equal("expire_at_1", docs[2].name)
+            assert.are.equal(0, docs[2].expireAfterSeconds)
+
+            assert.same(table.pack("code", 1), docs[3].key.__bson_ordered)
+            assert.are.equal("code_1", docs[3].name)
+            assert.is_true(docs[3].unique)
+
+            assert.are.equal("writeConcern", call[5])
+            assert.same({ w = 1, j = true }, call[6])
+        end)
+
+        it("拒绝无序多键 map、非法选项并在失败时仅暴露错误码", function()
+            assert.has_error(function()
+                db_service:ensure_indexes("events", {
+                    { key = { a = 1, b = -1 } },
+                })
+            end)
+            assert.has_error(function()
+                db_service:ensure_indexes("events", {
+                    { keys = { { "a", 1 }, { "a", -1 } } },
+                })
+            end)
+            assert.has_error(function()
+                db_service:ensure_indexes("events", {
+                    { keys = { { "a", 1 } }, expireAfterSeconds = -1 },
+                })
+            end)
+            assert.has_error(function()
+                db_service:ensure_indexes("events", {
+                    { keys = { { "a", 1 } }, unknown_opt = true },
+                })
+            end)
+            assert.has_error(function()
+                db_service:ensure_indexes("events", {})
+            end)
+
+            next_reply = { ok = 0, code = 85, errmsg = "IndexOptionsConflict private_detail" }
+            local ok, err = pcall(db_service.ensure_indexes, db_service, "events", {
+                { keys = { { "a", 1 } } },
+            })
+            assert.is_false(ok)
+            assert.matches("code=85", tostring(err))
+            assert.is_nil(tostring(err):find("private_detail", 1, true))
+        end)
+    end)
+end)

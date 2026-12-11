@@ -6,6 +6,10 @@ local rpc = require("rpc")
 local log = require("log")
 local base_error = require("base_error")
 local HotfixWatch = require("helper.hotfix_watch")
+local Metrics = require("helper.metrics")
+
+local DEFAULT_METRICS_TIMEOUT_TICKS = 150
+local DEFAULT_LOG_LEVEL_TIMEOUT_TICKS = 150
 
 ---@class base.Node
 ---@field new fun(self: base.Node): base.Node
@@ -15,9 +19,14 @@ local HotfixWatch = require("helper.hotfix_watch")
 ---@field state "running"|"closing"|"closed"|"failed"
 ---@field close_waiters thread[]?
 ---@field shutdown_started boolean
+---@field _runtime base.Service?
 local Node = class()
 
-Node.commands = { shutdown = true }
+Node.commands = {
+    shutdown = true,
+    metrics = true,
+    set_log_level = true,
+}
 
 function Node:ctor()
     self.services = {}
@@ -26,14 +35,16 @@ function Node:ctor()
     self.state = "running"
     self.close_waiters = nil
     self.shutdown_started = false
+    self._runtime = nil
 end
 
 ---@param name string
 ---@param count integer
 ---@param params table?
 ---@param registered_name string? 单实例可指定注册名
+---@param inject_index boolean? 是否向初始化参数浅拷贝注入 index
 ---@return integer[]
-function Node:launch(name, count, params, registered_name)
+function Node:_launch(name, count, params, registered_name, inject_index)
     assert(registered_name == nil or count == 1, "显式服务名仅支持单实例")
     local addresses = {}
     for index = 1, count do
@@ -43,12 +54,36 @@ function Node:launch(name, count, params, registered_name)
         local service = { name = registered, address = address }
         self.services[#self.services + 1] = service
         skynet.name(registered, address)
-        local code = rpc.call_no_timeout(address, "init", params or {})
+        local init_params
+        if inject_index then
+            init_params = params and table.copy(params) or {}
+            init_params.index = index
+        else
+            init_params = params or {}
+        end
+        local code = rpc.call_no_timeout(address, "init", init_params)
         assert(code == base_error.succ, "初始化服务失败: " .. registered)
         service.ready = true
         addresses[index] = address
     end
     return addresses
+end
+
+---@param name string
+---@param count integer
+---@param params table?
+---@param registered_name string? 单实例可指定注册名
+---@return integer[]
+function Node:launch(name, count, params, registered_name)
+    return self:_launch(name, count, params, registered_name, count > 1)
+end
+
+---@param name string
+---@param count integer
+---@param params table?
+---@return integer[]
+function Node:launch_indexed(name, count, params)
+    return self:_launch(name, count, params, nil, true)
 end
 
 ---@param start_services fun(instance: base.Node)
@@ -126,6 +161,112 @@ function Node:status()
     return table.concat(lines, "\n")
 end
 
+---并行聚合全节点已注册服务的结构化指标，跳过调用方避免自调用死锁。
+---@param context base.CommandContext|table?
+---@param opts { timeout_ticks: integer? }?
+---@return helper.MetricFamily[]
+function Node:metrics(context, opts)
+    local caller_source
+    if type(context) == "table" then
+        if context.source ~= nil or context.session ~= nil then
+            caller_source = context.source
+        elseif opts == nil then
+            opts = context
+        end
+    end
+
+    local timeout_ticks = DEFAULT_METRICS_TIMEOUT_TICKS
+    if type(opts) == "table" and opts.timeout_ticks ~= nil then
+        assert(
+            type(opts.timeout_ticks) == "number" and opts.timeout_ticks > 0 and opts.timeout_ticks % 1 == 0,
+            "timeout_ticks 必须是正整数"
+        )
+        timeout_ticks = opts.timeout_ticks
+    end
+
+    local queried = {}
+    local requests = skynet.request()
+    for _, service in ipairs(self.services) do
+        if service.address ~= caller_source then
+            queried[#queried + 1] = service
+            requests:add(table.pack(service.address, "lua", "metrics", { service = service.name }))
+        end
+    end
+
+    local up = {}
+    local collected = {}
+    if #queried > 0 then
+        for request, response in requests:select(timeout_ticks) do
+            local address = request[1]
+            if response and response[1] == base_error.succ and type(response[2]) == "table" then
+                up[address] = 1
+                collected[#collected + 1] = response[2]
+            else
+                up[address] = 0
+            end
+        end
+    end
+
+    local up_reg = Metrics:new()
+    up_reg:define("skynet_service_up", "gauge", "Whether a service responded to metrics scrape (1=up, 0=down)")
+    for _, service in ipairs(queried) do
+        up_reg:set("skynet_service_up", { service = service.name }, up[service.address] or 0)
+    end
+
+    local all_exports = { up_reg:export() }
+    if self._runtime then
+        all_exports[#all_exports + 1] = self._runtime:collect_builtin_metrics({ service = ".main" })
+    end
+    for i = 1, #collected do
+        all_exports[#all_exports + 1] = collected[i]
+    end
+    return Metrics.merge(all_exports)
+end
+
+---在 `.main` 设置日志级别并广播到全节点已注册服务。
+---@param context base.CommandContext|string|integer?
+---@param level ("debug"|"info"|"warn"|"error"|integer)?
+---@return { level: "debug"|"info"|"warn"|"error", updated: integer, failed: integer }
+function Node:set_log_level(context, level)
+    ---@type any
+    local target_level = level
+    if target_level == nil and (type(context) == "string" or type(context) == "number") then
+        target_level = context
+    end
+    local applied = log.set_level(target_level)
+
+    local requests = skynet.request()
+    for _, service in ipairs(self.services) do
+        requests:add(table.pack(service.address, "lua", "set_log_level", applied))
+    end
+
+    local succeeded = {}
+    if #self.services > 0 then
+        for request, response in requests:select(DEFAULT_LOG_LEVEL_TIMEOUT_TICKS) do
+            if response and response[1] == base_error.succ then
+                succeeded[request[1]] = true
+            end
+        end
+    end
+
+    local updated = 1
+    local failed = 0
+    for _, service in ipairs(self.services) do
+        if succeeded[service.address] then
+            updated = updated + 1
+        else
+            failed = failed + 1
+            log.warn(SERVICE_NAME, "set_log_level", "更新服务日志级别失败 service=%s", service.name)
+        end
+    end
+    log.info(SERVICE_NAME, "set_log_level", "日志级别已切换 level=%s updated=%d failed=%d", applied, updated, failed)
+    return {
+        level = applied,
+        updated = updated,
+        failed = failed,
+    }
+end
+
 ---@return boolean
 function Node:close()
     if self.state == "closed" or self.state == "failed" then
@@ -190,6 +331,7 @@ function node.init(start_services)
     skynet.start(function()
         local instance = require("node").Node:new()
         local runtime = Service:new(instance)
+        instance._runtime = runtime
         hotfix.install_debug_command()
         skynet.dispatch("lua", function(...)
             runtime:dispatch(...)

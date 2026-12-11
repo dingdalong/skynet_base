@@ -1,0 +1,186 @@
+local Metrics = require("helper.metrics")
+
+describe("helper.metrics", function()
+    it("支持 :new、.new 与直接调用三种构造方式并校验默认标签", function()
+        local a = Metrics:new({ service = "svc_a" })
+        local b = Metrics.new({ service = "svc_b" })
+        local c = Metrics({ service = "svc_c" })
+        local d = Metrics:new()
+
+        a:inc("requests_total")
+        b:inc("requests_total")
+        c:inc("requests_total")
+        d:inc("requests_total")
+
+        assert.same({ { labels = { service = "svc_a" }, value = 1 } }, a:export()[1].samples)
+        assert.same({ { labels = { service = "svc_b" }, value = 1 } }, b:export()[1].samples)
+        assert.same({ { labels = { service = "svc_c" }, value = 1 } }, c:export()[1].samples)
+        assert.same({ { labels = {}, value = 1 } }, d:export()[1].samples)
+    end)
+
+    it("校验指标名、标签名、指标类型与数值边界", function()
+        local reg = Metrics:new()
+
+        -- 合法名称包含冒号与下划线
+        reg:define("node:cpu_seconds_total", "counter", "CPU seconds")
+        reg:define("_internal_gauge", "gauge", "Internal gauge")
+        reg:inc("node:cpu_seconds_total", { _a1 = "ok" }, 0)
+        reg:set("_internal_gauge", { num = 10, flag = true }, -3.5)
+
+        -- 非法指标名
+        assert.has_error(function() reg:define("", "counter", "bad") end)
+        assert.has_error(function() reg:define("1invalid", "counter", "bad") end)
+        assert.has_error(function() reg:define("bad-name", "counter", "bad") end)
+        assert.has_error(function() reg:define("bad name", "counter", "bad") end)
+
+        -- 非法标签名（标签不允许冒号和数字开头）
+        assert.has_error(function() reg:inc("ok_counter", { ["1bad"] = "x" }) end)
+        assert.has_error(function() reg:inc("ok_counter", { ["bad:key"] = "x" }) end)
+        assert.has_error(function() reg:inc("ok_counter", { ["bad-key"] = "x" }) end)
+        assert.has_error(function() Metrics:new({ ["bad:default"] = "x" }) end)
+
+        -- 非法类型、负增量、非数字与类型冲突
+        assert.has_error(function() reg:define("x", "histogram", "unsupported") end)
+        assert.has_error(function() reg:inc("ok_counter", nil, -1) end)
+        assert.has_error(function() reg:inc("ok_counter", nil, 0 / 0) end)
+        assert.has_error(function() reg:inc("ok_counter", nil, math.huge) end)
+        assert.has_error(function() reg:set("ok_gauge", nil, "123") end)
+        assert.has_error(function() reg:set("node:cpu_seconds_total", nil, 1) end)
+        assert.has_error(function() reg:inc("_internal_gauge") end)
+        assert.has_error(function() reg:define("node:cpu_seconds_total", "gauge", "conflict") end)
+    end)
+
+    it("合并 default_labels 与调用标签，保护内部状态不被外部修改", function()
+        local defaults = { service = "worker", env = "test" }
+        local reg = Metrics:new(defaults)
+        defaults.service = "mutated"
+
+        reg:inc("jobs_total", { env = "override", status = "ok" }, 2, "Total jobs")
+        reg:inc("jobs_total", { env = "override", status = "ok" }, 3)
+        reg:set("queue_depth", nil, 7, "Current queue depth")
+        reg:set("queue_depth", nil, 4)
+
+        local exported = reg:export()
+        assert.are.equal(2, #exported)
+        -- 指标按名称字典序排序
+        assert.are.equal("jobs_total", exported[1].name)
+        assert.are.equal("counter", exported[1].type)
+        assert.are.equal("Total jobs", exported[1].help)
+        assert.same({
+            { labels = { env = "override", service = "worker", status = "ok" }, value = 5 },
+        }, exported[1].samples)
+
+        assert.are.equal("queue_depth", exported[2].name)
+        assert.are.equal("gauge", exported[2].type)
+        assert.same({
+            { labels = { env = "test", service = "worker" }, value = 4 },
+        }, exported[2].samples)
+
+        -- 修改 export 返回的表不影响 registry
+        exported[1].samples[1].labels.service = "tampered"
+        exported[1].samples[1].value = 999
+        local again = reg:export()
+        assert.are.equal("worker", again[1].samples[1].labels.service)
+        assert.are.equal(5, again[1].samples[1].value)
+    end)
+
+    it("区分含分隔符的标签值，避免样本键碰撞", function()
+        local reg = Metrics:new()
+        reg:inc("edge_total", { a = "1,b=2" }, 1)
+        reg:inc("edge_total", { a = "1", b = "2" }, 2)
+
+        local exported = reg:export()
+        assert.are.equal(2, #exported[1].samples)
+        assert.same({ labels = { a = "1", b = "2" }, value = 2 }, exported[1].samples[1])
+        assert.same({ labels = { a = "1,b=2" }, value = 1 }, exported[1].samples[2])
+    end)
+
+    it("Metrics.merge 合并多份导出：校验类型、保留首个非空 help、counter 求和、gauge 取最新", function()
+        local reg1 = Metrics:new({ service = "svc_1" })
+        reg1:inc("rpc_total", { cmd = "ping" }, 3)
+        reg1:inc("shared_counter", { service = "all" }, 10, "First help")
+        reg1:set("shared_gauge", { service = "all" }, 100, "Gauge help")
+        reg1:set("service_up", nil, 1, "Service up")
+
+        local reg2 = Metrics:new({ service = "svc_2" })
+        reg2:inc("rpc_total", { cmd = "ping" }, 4, "RPC total calls")
+        reg2:inc("shared_counter", { service = "all" }, 5, "Second help")
+        reg2:set("shared_gauge", { service = "all" }, 42, "Other help")
+        reg2:set("service_up", nil, 0, "Service up")
+
+        local merged = Metrics.merge({ reg1:export(), reg2 })
+        assert.are.equal(4, #merged)
+
+        assert.are.equal("rpc_total", merged[1].name)
+        assert.are.equal("RPC total calls", merged[1].help)
+        assert.same({
+            { labels = { cmd = "ping", service = "svc_1" }, value = 3 },
+            { labels = { cmd = "ping", service = "svc_2" }, value = 4 },
+        }, merged[1].samples)
+
+        assert.are.equal("service_up", merged[2].name)
+        assert.same({
+            { labels = { service = "svc_1" }, value = 1 },
+            { labels = { service = "svc_2" }, value = 0 },
+        }, merged[2].samples)
+
+        assert.are.equal("shared_counter", merged[3].name)
+        assert.are.equal("First help", merged[3].help)
+        assert.same({
+            { labels = { service = "all" }, value = 15 },
+        }, merged[3].samples)
+
+        assert.are.equal("shared_gauge", merged[4].name)
+        assert.are.equal("Gauge help", merged[4].help)
+        assert.same({
+            { labels = { service = "all" }, value = 42 },
+        }, merged[4].samples)
+    end)
+
+    it("Metrics.merge 在同名指标类型冲突时报错", function()
+        local r1 = Metrics:new()
+        r1:inc("dup_metric")
+        local r2 = Metrics:new()
+        r2:set("dup_metric", nil, 1)
+
+        assert.has_error(function()
+            Metrics.merge({ r1:export(), r2:export() })
+        end)
+    end)
+
+    it("Metrics.render 输出合法 Prometheus 文本格式：去重头部、有序键、正确转义与尾部换行", function()
+        assert.are.equal("", Metrics.render({}))
+
+        local r1 = Metrics:new()
+        r1:inc("z_requests_total", { path = '/a"b\\c\nd', method = "POST" }, 2, 'Help with \\ and\nnewline')
+        r1:set("a_memory_bytes", nil, 1024, "Memory usage")
+        r1:set("m_special", { kind = "inf" }, math.huge, "Special values")
+        r1:set("m_special", { kind = "ninf" }, -math.huge)
+        r1:set("m_special", { kind = "nan" }, 0 / 0)
+        r1:set("m_special", { kind = "negzero" }, -0.0)
+        r1:set("m_special", { kind = "frac" }, 1.25)
+
+        local r2 = Metrics:new()
+        r2:inc("z_requests_total", { method = "GET", path = "/ok" }, 5, "Duplicate help ignored")
+
+        local text = Metrics.render(Metrics.merge({ r1:export(), r2:export() }))
+        local expected = table.concat({
+            "# HELP a_memory_bytes Memory usage",
+            "# TYPE a_memory_bytes gauge",
+            "a_memory_bytes 1024",
+            "# HELP m_special Special values",
+            "# TYPE m_special gauge",
+            'm_special{kind="frac"} 1.25',
+            'm_special{kind="inf"} +Inf',
+            'm_special{kind="nan"} NaN',
+            'm_special{kind="negzero"} 0',
+            'm_special{kind="ninf"} -Inf',
+            "# HELP z_requests_total Help with \\\\ and\\nnewline",
+            "# TYPE z_requests_total counter",
+            'z_requests_total{method="GET",path="/ok"} 5',
+            'z_requests_total{method="POST",path="/a\\"b\\\\c\\nd"} 2',
+        }, "\n") .. "\n"
+
+        assert.are.equal(expected, text)
+    end)
+end)

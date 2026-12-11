@@ -391,4 +391,165 @@ describe("node", function()
         assert.is_true(coroutine.resume(loop))
         assert.is_true(instance.shutdown_started)
     end)
+
+    it("批量启动多实例注入浅拷贝 index 且不修改原始参数，launch_indexed 对单实例也注入 index", function()
+        local shared = { mode = "pool" }
+        start_services = function(node_instance)
+            node_instance:launch("worker", 2, shared)
+            node_instance:launch_indexed("solo", 1, shared)
+        end
+        start()
+        assert.same({ mode = "pool" }, shared)
+        assert.same({ mode = "pool", index = 1 }, calls[1][3])
+        assert.same({ mode = "pool", index = 2 }, calls[2][3])
+        assert.same({ mode = "pool", index = 1 }, calls[3][3])
+    end)
+
+    it("节点启动时应用 etc.cfg.runtime.log_level", function()
+        package.loaded["etc.cfg"].runtime.log_level = "debug"
+        start()
+        assert.are.equal("debug", require("log").get_level())
+    end)
+
+    it("metrics 命令并行聚合服务指标、跳过调用方并标记 up/down 状态", function()
+        local Metrics = require("helper.metrics")
+        start()
+
+        local requests = {}
+        local used_timeout
+        package.loaded["skynet"].request = function()
+            return {
+                add = function(_, request)
+                    requests[#requests + 1] = request
+                end,
+                select = function(_, timeout)
+                    used_timeout = timeout
+                    local index = 0
+                    local reg_db = Metrics:new({ service = ".database" })
+                    reg_db:define("skynet_service_memory_bytes", "gauge", "Lua VM memory usage in bytes")
+                    reg_db:set("skynet_service_memory_bytes", nil, 4096)
+                    reg_db:define("worker_jobs_total", "counter", "Total jobs")
+                    reg_db:inc("worker_jobs_total", nil, 3)
+
+                    local reg_w1 = Metrics:new({ service = ".worker_1" })
+                    reg_w1:define("skynet_service_memory_bytes", "gauge", "Lua VM memory usage in bytes")
+                    reg_w1:set("skynet_service_memory_bytes", nil, 8192)
+                    reg_w1:define("worker_jobs_total", "counter", "Total jobs")
+                    reg_w1:inc("worker_jobs_total", nil, 5)
+
+                    -- 模拟：.database/.worker_1 成功，.worker_2 返回错误，.coordinator_1 断开，.transport_1 超时未返回。
+                    -- .entry（address=15）作为调用方应被跳过。
+                    local responses = {
+                        { base_error.succ,     reg_db:export() },
+                        { base_error.succ,     reg_w1:export() },
+                        { base_error.call_fail },
+                        false,
+                    }
+                    return function()
+                        index = index + 1
+                        if index <= #responses then
+                            return requests[index], responses[index]
+                        end
+                    end
+                end,
+            }
+        end
+
+        dispatch(1, 15, "metrics")
+        assert.are.equal(150, used_timeout)
+        assert.are.equal(5, #requests)
+        for _, req in ipairs(requests) do
+            assert.are_not.equal(15, req[1])
+            assert.are.equal("metrics", req[3])
+        end
+
+        assert.are.equal(base_error.succ, result[1])
+        local families = result[2]
+        local by_name = {}
+        for _, family in ipairs(families) do
+            by_name[family.name] = family
+        end
+
+        local up_by_service = {}
+        for _, sample in ipairs(by_name.skynet_service_up.samples) do
+            up_by_service[sample.labels.service] = sample.value
+        end
+        assert.same({
+            [".database"] = 1,
+            [".worker_1"] = 1,
+            [".worker_2"] = 0,
+            [".coordinator_1"] = 0,
+            [".transport_1"] = 0,
+        }, up_by_service)
+        assert.is_nil(up_by_service[".entry"])
+
+        -- 合并后包含 .main 自身指标且渲染出的 Prometheus 文本不重复输出 HELP/TYPE。
+        local mem_by_service = {}
+        for _, sample in ipairs(by_name.skynet_service_memory_bytes.samples) do
+            mem_by_service[sample.labels.service] = sample.value
+        end
+        assert.are.equal(4096, mem_by_service[".database"])
+        assert.are.equal(8192, mem_by_service[".worker_1"])
+        assert.is_true(mem_by_service[".main"] > 0)
+
+        local text = Metrics.render(families)
+        local _, type_count = text:gsub("# TYPE skynet_service_memory_bytes gauge", "")
+        assert.are.equal(1, type_count)
+        local _, jobs_type_count = text:gsub("# TYPE worker_jobs_total counter", "")
+        assert.are.equal(1, jobs_type_count)
+
+        -- 支持自定义 timeout_ticks 并校验非法超时参数。
+        requests = {}
+        dispatch(1, 15, "metrics", { timeout_ticks = 80 })
+        assert.are.equal(80, used_timeout)
+        dispatch(1, 15, "metrics", { timeout_ticks = 0 })
+        assert.same(table.pack(base_error.call_fail), result)
+    end)
+
+    it("set_log_level 命令切换 .main 并广播全节点，汇总成功与失败数量", function()
+        start()
+        local log = require("log")
+        local requests = {}
+        package.loaded["skynet"].request = function()
+            return {
+                add = function(_, request)
+                    requests[#requests + 1] = request
+                end,
+                select = function(_, timeout)
+                    assert.are.equal(150, timeout)
+                    local index = 0
+                    -- 6 个子服务中 4 个成功，1 个失败，1 个超时未响应。
+                    local responses = {
+                        { base_error.succ,     { ok = true, level = "debug" } },
+                        { base_error.succ,     { ok = true, level = "debug" } },
+                        { base_error.call_fail },
+                        { base_error.succ,     { ok = true, level = "debug" } },
+                        { base_error.succ,     { ok = true, level = "debug" } },
+                    }
+                    return function()
+                        index = index + 1
+                        if index <= #responses then
+                            return requests[index], responses[index]
+                        end
+                    end
+                end,
+            }
+        end
+
+        dispatch(1, 9, "set_log_level", "debug")
+        assert.are.equal("debug", log.get_level())
+        assert.are.equal(6, #requests)
+        for _, req in ipairs(requests) do
+            assert.are.equal("set_log_level", req[3])
+            assert.are.equal("debug", req[4])
+        end
+        assert.same(table.pack(base_error.succ, { level = "debug", updated = 5, failed = 2 }), result)
+
+        -- 非法级别在广播前快速失败，不发任何请求。
+        requests = {}
+        dispatch(1, 9, "set_log_level", "bogus")
+        assert.same(table.pack(base_error.call_fail), result)
+        assert.are.equal(0, #requests)
+        assert.are.equal("debug", log.get_level())
+    end)
 end)

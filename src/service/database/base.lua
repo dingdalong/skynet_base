@@ -3,7 +3,78 @@ local mongo = require("skynet.db.mongo")
 local bson = require("bson")
 local log = require("log")
 
+local WRITE_CONCERN = { w = 1, j = true }
+
+local FIND_OPTION_KEYS = {
+    projection = "table",
+    sort = "table",
+    limit = "number",
+    skip = "number",
+}
+
+local UPDATE_OPTION_KEYS = {
+    upsert = "boolean",
+    multi = "boolean",
+}
+
+local FIND_AND_MODIFY_KEYS = {
+    query = "table",
+    sort = "table",
+    remove = "boolean",
+    update = "table",
+    new = "boolean",
+    fields = "table",
+    upsert = "boolean",
+}
+
+local FIND_AND_MODIFY_ORDER = {
+    "query",
+    "sort",
+    "remove",
+    "update",
+    "new",
+    "fields",
+    "upsert",
+}
+
+local INDEX_OPTION_KEYS = {
+    key = true,
+    keys = true,
+    name = true,
+    unique = true,
+    sparse = true,
+    expireAfterSeconds = true,
+}
+
+---@class database.FindOptions
+---@field projection table? 返回字段投影
+---@field sort table? 排序条件（单键 map 或有序键数组）
+---@field limit integer? 最大返回条数
+---@field skip integer? 跳过条数
+
+---@class database.UpdateOptions
+---@field upsert boolean? 未命中时是否插入
+---@field multi boolean? 是否更新全部匹配文档
+
+---@class database.FindAndModifyOptions
+---@field query table 查询条件
+---@field update table? 更新操作（与 `remove` 二选一）
+---@field remove boolean? 是否删除匹配文档（与 `update` 二选一）
+---@field upsert boolean? 未命中时是否插入
+---@field new boolean? 是否返回更新后的文档
+---@field sort table? 排序条件
+---@field fields table? 返回字段投影
+
+---@class database.IndexSpec
+---@field keys table[]? 有序索引键列表（元素为 `{ "field", 1 }`、`{ field = 1 }` 或 `"field"`）
+---@field key table? 单键 map 或有序键数组（多键无序 map 会被拒绝）
+---@field name string? 索引名称（缺省时按字段与方向拼接）
+---@field unique boolean? 是否唯一索引
+---@field sparse boolean? 是否稀疏索引
+---@field expireAfterSeconds integer? TTL 过期秒数（非负整数）
+
 ---@class database.Base
+---@field new fun(self: database.Base): database.Base
 ---@field client table? 节点独占的 MongoDB 客户端
 ---@field db table? 当前业务库
 ---@field initial_collection string? 节点启动时确保存在的可写集合名（可选）
@@ -18,6 +89,9 @@ Database.commands = {
     find_page = true,
     replace_one = true,
     store_fields = true,
+    update_fields = true,
+    delete_one = true,
+    find_and_modify = true,
 }
 
 function Database:ctor()
@@ -25,17 +99,170 @@ function Database:ctor()
     self.db = nil
 end
 
+---@param value any
+---@return boolean
+local function is_valid_index_dir(value)
+    return value == 1 or value == -1 or (type(value) == "string" and value ~= "")
+end
+
+---@param entries table
+---@return any[] flat_keys
+---@return string[] name_parts
+local function parse_ordered_key_list(entries)
+    local flat_keys = {}
+    local name_parts = {}
+    local seen = {}
+    for index = 1, #entries do
+        local item = entries[index]
+        local field, dir
+        if type(item) == "string" then
+            field, dir = item, 1
+        elseif type(item) == "table" then
+            if item[1] ~= nil then
+                assert(item[3] == nil, "索引键二元组格式无效")
+                field, dir = item[1], item[2]
+            else
+                local k, v = next(item)
+                assert(k ~= nil and next(item, k) == nil, "复合索引的每一项只能包含一个键")
+                field, dir = k, v
+            end
+        else
+            error("索引键定义必须是 string 或 table")
+        end
+        assert(type(field) == "string" and field ~= "", "索引字段名必须是非空字符串")
+        assert(is_valid_index_dir(dir), "索引排序方向无效: " .. field)
+        assert(not seen[field], "索引包含重复字段: " .. field)
+        seen[field] = true
+        flat_keys[#flat_keys + 1] = field
+        flat_keys[#flat_keys + 1] = dir
+        name_parts[#name_parts + 1] = field .. "_" .. tostring(dir)
+    end
+    assert(#flat_keys > 0, "索引键不能为空")
+    return flat_keys, name_parts
+end
+
+---@param spec table
+---@return any[] flat_keys
+---@return string[] name_parts
+local function extract_index_keys(spec)
+    assert(not (spec.keys ~= nil and spec.key ~= nil), "索引定义不能同时指定 key 和 keys")
+    if spec.keys ~= nil then
+        assert(type(spec.keys) == "table" and #spec.keys > 0, "索引 keys 必须是非空数组")
+        return parse_ordered_key_list(spec.keys)
+    end
+    if spec.key ~= nil then
+        assert(type(spec.key) == "table", "索引 key 必须是 table")
+        if spec.key[1] ~= nil then
+            return parse_ordered_key_list(spec.key)
+        end
+        local field, dir = next(spec.key)
+        assert(field ~= nil, "索引 key 不能为空")
+        -- Lua map 迭代顺序不确定，多键索引必须使用有序数组经 bson.encode_order 编码。
+        assert(next(spec.key, field) == nil, "多键复合索引必须使用有序 keys 数组")
+        return parse_ordered_key_list({ { field, dir } })
+    end
+    assert(#spec > 0, "索引定义缺少键字段")
+    return parse_ordered_key_list(spec)
+end
+
+---@param sort_spec table
+---@return any
+local function encode_sort_spec(sort_spec)
+    if sort_spec[1] ~= nil then
+        local flat_keys = parse_ordered_key_list(sort_spec)
+        return bson.encode_order(table.unpack(flat_keys))
+    end
+    return sort_spec
+end
+
+---@param tbl table
+---@return boolean
+local function is_find_options(tbl)
+    local has_key = false
+    for key, value in pairs(tbl) do
+        has_key = true
+        local expected = FIND_OPTION_KEYS[key]
+        if not expected or type(value) ~= expected then
+            return false
+        end
+    end
+    return has_key
+end
+
 -- 已有集合可能配置了校验器；同名视图不能作为可写集合使用。
 ---@param db table
 ---@param name string
 function Database:ensure_collection(db, name)
-    local reply = db:runCommand("create", name, "writeConcern", { w = 1, j = true })
+    local reply = db:runCommand("create", name, "writeConcern", WRITE_CONCERN)
     if reply.code == 48 then
         local info = db:runCommand("listCollections", 1, "filter", { name = name, type = "collection" })
         assert(info.ok == 1 and info.cursor.firstBatch[1], "已有命名空间不是可写集合 " .. name)
         return
     end
     assert(reply.ok == 1 and not reply.writeConcernError, "无法创建数据库集合 " .. name)
+end
+
+---保护方法（不对外暴露为 RPC 命令）：按确定性字段顺序创建集合索引。
+---@param collection string
+---@param indexes database.IndexSpec[]
+---@return table
+function Database:ensure_indexes(collection, indexes)
+    assert(type(collection) == "string" and collection ~= "", "集合名必须是非空字符串")
+    assert(type(indexes) == "table" and #indexes > 0, "索引列表必须是非空数组")
+
+    local index_docs = {}
+    for index = 1, #indexes do
+        local spec = indexes[index]
+        assert(type(spec) == "table", "索引定义必须是 table")
+        for key in pairs(spec) do
+            if type(key) == "string" then
+                assert(INDEX_OPTION_KEYS[key], "未知的索引选项: " .. key)
+            elseif type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > #spec then
+                error("索引定义包含非法键: " .. tostring(key))
+            end
+        end
+
+        local flat_keys, name_parts = extract_index_keys(spec)
+        local doc = {
+            key = bson.encode_order(table.unpack(flat_keys)),
+            name = spec.name or table.concat(name_parts, "_"),
+        }
+        assert(type(doc.name) == "string" and doc.name ~= "", "索引名称必须是非空字符串")
+        if spec.unique ~= nil then
+            assert(type(spec.unique) == "boolean", "索引 unique 必须是 boolean")
+            doc.unique = spec.unique
+        end
+        if spec.sparse ~= nil then
+            assert(type(spec.sparse) == "boolean", "索引 sparse 必须是 boolean")
+            doc.sparse = spec.sparse
+        end
+        if spec.expireAfterSeconds ~= nil then
+            assert(
+                type(spec.expireAfterSeconds) == "number"
+                and spec.expireAfterSeconds % 1 == 0
+                and spec.expireAfterSeconds >= 0,
+                "索引 expireAfterSeconds 必须是非负整数"
+            )
+            doc.expireAfterSeconds = spec.expireAfterSeconds
+        end
+        index_docs[index] = doc
+    end
+
+    local reply = self.db:runCommand(
+        "createIndexes",
+        collection,
+        "indexes",
+        index_docs,
+        "writeConcern",
+        WRITE_CONCERN
+    )
+    local failure = reply.writeErrors and reply.writeErrors[1] or reply.writeConcernError
+    -- 与 write 保持一致，错误提示仅暴露错误码，避免泄漏文档内容。
+    assert(
+        reply.ok == 1 and not failure,
+        "无法创建数据库索引 collection=" .. collection .. " code=" .. tostring((failure or reply).code)
+    )
+    return reply
 end
 
 function Database:init()
@@ -71,8 +298,39 @@ end
 Database.get_collection = get_collection
 Database.collect = collect
 
-function Database:find(_, collection, filter)
-    return collect(get_collection(self.db, collection):find(filter))
+---@param _ base.CommandContext
+---@param collection string
+---@param filter table?
+---@param opts_or_projection (database.FindOptions|table)?
+---@return table[]
+function Database:find(_, collection, filter, opts_or_projection)
+    if opts_or_projection == nil then
+        return collect(get_collection(self.db, collection):find(filter))
+    end
+    assert(type(opts_or_projection) == "table", "find 投影或选项必须是 table")
+    if not is_find_options(opts_or_projection) then
+        return collect(get_collection(self.db, collection):find(filter, opts_or_projection))
+    end
+
+    local cursor = get_collection(self.db, collection):find(filter, opts_or_projection.projection)
+    if opts_or_projection.sort ~= nil then
+        cursor:sort(encode_sort_spec(opts_or_projection.sort))
+    end
+    if opts_or_projection.skip ~= nil then
+        assert(
+            opts_or_projection.skip % 1 == 0 and opts_or_projection.skip >= 0,
+            "find skip 必须是非负整数"
+        )
+        cursor:skip(opts_or_projection.skip)
+    end
+    if opts_or_projection.limit ~= nil then
+        assert(
+            opts_or_projection.limit % 1 == 0 and opts_or_projection.limit >= 0,
+            "find limit 必须是非负整数"
+        )
+        cursor:limit(opts_or_projection.limit)
+    end
+    return collect(cursor)
 end
 
 ---按 _id 续读，限制一次节点 RPC 携带的文档数量和大小。
@@ -93,32 +351,154 @@ function Database:find_page(_, collection, filter, after)
     return { rows = rows }
 end
 
-function Database:find_one(_, collection, filter)
-    return get_collection(self.db, collection):findOne(filter)
+---@param _ base.CommandContext
+---@param collection string
+---@param filter table?
+---@param projection table?
+---@return table?
+function Database:find_one(_, collection, filter, projection)
+    return get_collection(self.db, collection):findOne(filter, projection)
 end
 
 ---仅在服务端确认写入日志后返回影响条数。命令错误和写入错误都交给 RPC 报告。
 function Database:write(command, collection, field, entry)
     local reply = self.db:runCommand(command, collection, field, { bson.encode(entry) },
-        "writeConcern", { w = 1, j = true })
+        "writeConcern", WRITE_CONCERN)
     local failure = reply.writeErrors and reply.writeErrors[1] or reply.writeConcernError
     -- MongoDB 的错误详情可能含有文档原文，日志只记录错误码。
     assert(reply.ok == 1 and not failure, "数据库写入失败 code=" .. tostring((failure or reply).code))
-    return reply.n
+    return reply.n, reply.nModified
 end
 
 function Database:insert(_, collection, document)
-    return self:write("insert", collection, "documents", document)
+    local count = self:write("insert", collection, "documents", document)
+    return count
 end
 
 function Database:replace_one(_, collection, filter, document)
-    return self:write("update", collection, "updates", { q = filter, u = document, multi = false })
+    local count = self:write("update", collection, "updates", { q = filter, u = document, multi = false })
+    return count
 end
 
----更新已知版本的字段。版本或归属不符时唯一主键会拒绝插入。
-function Database:store_fields(_, collection, key, fields)
-    return self:write("update", collection, "updates",
-        { q = key, u = { ["$set"] = fields }, upsert = true })
+---@param opts database.UpdateOptions?
+---@param default_upsert boolean
+---@return boolean upsert
+---@return boolean multi
+local function parse_update_options(opts, default_upsert)
+    local upsert = default_upsert
+    local multi = false
+    if opts ~= nil then
+        assert(type(opts) == "table", "更新选项必须是 table")
+        for key, value in pairs(opts) do
+            local expected = UPDATE_OPTION_KEYS[key]
+            assert(expected ~= nil, "未知的更新选项: " .. tostring(key))
+            assert(type(value) == expected, "更新选项类型无效: " .. key)
+        end
+        local opt_upsert = opts.upsert
+        if type(opt_upsert) == "boolean" then
+            upsert = opt_upsert
+        end
+        local opt_multi = opts.multi
+        if type(opt_multi) == "boolean" then
+            multi = opt_multi
+        end
+    end
+    return upsert, multi
+end
+
+---更新已知版本的字段（默认 `upsert = true`，可通过 `opts.upsert = false` 关闭插入）。
+---@param _ base.CommandContext
+---@param collection string
+---@param key table
+---@param fields table
+---@param opts database.UpdateOptions?
+---@return integer
+function Database:store_fields(_, collection, key, fields, opts)
+    local upsert, multi = parse_update_options(opts, true)
+    local count = self:write("update", collection, "updates", {
+        q = key,
+        u = { ["$set"] = fields },
+        upsert = upsert,
+        multi = multi,
+    })
+    return count
+end
+
+---按条件更新字段（默认 `upsert = false`，适用于 CAS/条件更新，返回匹配数与实际修改数）。
+---@param _ base.CommandContext
+---@param collection string
+---@param filter table
+---@param fields table
+---@param opts database.UpdateOptions?
+---@return integer matched
+---@return integer? modified
+function Database:update_fields(_, collection, filter, fields, opts)
+    assert(type(collection) == "string" and collection ~= "", "集合名必须是非空字符串")
+    assert(type(filter) == "table" and next(filter) ~= nil, "update_fields 过滤条件必须是非空 table")
+    assert(type(fields) == "table" and next(fields) ~= nil, "update_fields 更新字段必须是非空 table")
+    local upsert, multi = parse_update_options(opts, false)
+    return self:write("update", collection, "updates", {
+        q = filter,
+        u = { ["$set"] = fields },
+        upsert = upsert,
+        multi = multi,
+    })
+end
+
+---按非空过滤条件删除最多一条文档。
+---@param _ base.CommandContext
+---@param collection string
+---@param filter table
+---@return integer
+function Database:delete_one(_, collection, filter)
+    assert(type(collection) == "string" and collection ~= "", "集合名必须是非空字符串")
+    assert(type(filter) == "table" and next(filter) ~= nil, "delete_one 过滤条件必须是非空 table")
+    local count = self:write("delete", collection, "deletes", { q = filter, limit = 1 })
+    return count
+end
+
+---原子查找并修改/删除单条文档，将 MongoDB 返回的 `bson.null` 归一化为 `nil`。
+---@param _ base.CommandContext
+---@param collection string
+---@param opts database.FindAndModifyOptions
+---@return table? document
+---@return table? last_error_object
+function Database:find_and_modify(_, collection, opts)
+    assert(type(collection) == "string" and collection ~= "", "集合名必须是非空字符串")
+    assert(type(opts) == "table", "find_and_modify 参数必须是 table")
+    for key, value in pairs(opts) do
+        local expected = FIND_AND_MODIFY_KEYS[key]
+        assert(expected ~= nil, "find_and_modify 包含未知选项: " .. tostring(key))
+        assert(type(value) == expected, "find_and_modify 选项类型无效: " .. key)
+    end
+    assert(type(opts.query) == "table", "find_and_modify 缺少 query")
+    local is_remove = opts.remove == true
+    assert(is_remove or opts.update ~= nil, "find_and_modify 必须指定 update 或 remove")
+    assert(not (is_remove and opts.update ~= nil), "find_and_modify 不能同时指定 remove 和 update")
+    assert(not (is_remove and (opts.new == true or opts.upsert == true)), "find_and_modify remove 不能与 new/upsert 组合")
+
+    ---@type any[]
+    local cmd = { "findAndModify", collection }
+    for _, key in ipairs(FIND_AND_MODIFY_ORDER) do
+        local value = opts[key]
+        if value ~= nil then
+            cmd[#cmd + 1] = key
+            cmd[#cmd + 1] = key == "sort" and encode_sort_spec(value) or value
+        end
+    end
+    cmd[#cmd + 1] = "writeConcern"
+    cmd[#cmd + 1] = WRITE_CONCERN
+
+    local reply = self.db:runCommand(table.unpack(cmd))
+    local failure = reply.writeErrors and reply.writeErrors[1] or reply.writeConcernError
+    -- 仅暴露错误码，禁止将可能包含文档原文的 errmsg 写入日志。
+    assert(reply.ok == 1 and not failure, "数据库 findAndModify 失败 code=" .. tostring((failure or reply).code))
+
+    local value = reply.value
+    if value == bson.null then
+        value = nil
+    end
+    return value, reply.lastErrorObject
 end
 
 return Database

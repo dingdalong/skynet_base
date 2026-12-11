@@ -3,31 +3,195 @@ local skynet = require("skynet")
 local base_error = require("base_error")
 local hotfix = require("hotfix")
 local log = require("log")
+local Metrics = require("helper.metrics")
+
+local BUILTIN_COMMANDS = {
+    status = true,
+    init = true,
+    close = true,
+    metrics = true,
+    set_log_level = true,
+}
 
 ---@class base.CommandContext
 ---@field source integer
 ---@field session integer
 
+---@class base.CommandMetric
+---@field calls integer
+---@field duration_seconds number
+
 ---@class base.Service
 ---@field new fun(self: base.Service, instance: table): base.Service
 ---@field instance table
+---@field name string
 ---@field state "created"|"initializing"|"ready"|"closing"|"closed"|"failed"
 ---@field owner integer?
 ---@field active_commands integer
 ---@field close_result boolean?
 ---@field close_waiters thread[]?
 ---@field drain_waiter thread?
+---@field command_metrics table<string, base.CommandMetric>
+---@field error_count integer
 local Service = class()
+
+---@return integer
+---@return number
+local function clock_start()
+    if type(skynet.hpc) == "function" then
+        return skynet.hpc(), 1e9
+    end
+    if type(skynet.now) == "function" then
+        return skynet.now(), 100
+    end
+    return 0, 1
+end
+
+---@param started integer
+---@param scale number
+---@return number
+local function clock_elapsed(started, scale)
+    local now
+    if scale == 1e9 and type(skynet.hpc) == "function" then
+        now = skynet.hpc()
+    elseif scale == 100 and type(skynet.now) == "function" then
+        now = skynet.now()
+    else
+        return 0
+    end
+    local delta = now - started
+    if delta <= 0 then
+        return 0
+    end
+    return delta / scale
+end
+
+---@param params any
+local function apply_initial_log_level(params)
+    local configured
+    if type(params) == "table" and (type(params.log_level) == "string" or type(params.log_level) == "number") then
+        configured = params.log_level
+    else
+        local ok, cfg = pcall(require, "etc.cfg")
+        if ok and type(cfg) == "table" and type(cfg.runtime) == "table" and cfg.runtime.log_level ~= nil then
+            configured = cfg.runtime.log_level
+        end
+    end
+    if configured ~= nil then
+        log.set_level(configured)
+    end
+end
 
 ---@param instance table
 function Service:ctor(instance)
     self.instance = instance
+    self.name = SERVICE_NAME or "service"
     self.owner = nil
     self.state = "created"
     self.active_commands = 0
     self.close_result = nil
     self.close_waiters = nil
     self.drain_waiter = nil
+    self.command_metrics = {}
+    self.error_count = 0
+end
+
+---@param command any
+---@return string
+function Service:_metric_command_label(command)
+    if type(command) == "string" then
+        if BUILTIN_COMMANDS[command] or (self.instance.commands ~= nil and self.instance.commands[command] == true) then
+            return command
+        end
+    end
+    return "__unknown__"
+end
+
+---@param command any
+---@param elapsed_seconds number
+---@param failed boolean
+function Service:_record_command(command, elapsed_seconds, failed)
+    local label = self:_metric_command_label(command)
+    local stat = self.command_metrics[label]
+    if not stat then
+        stat = { calls = 0, duration_seconds = 0 }
+        self.command_metrics[label] = stat
+    end
+    stat.calls = stat.calls + 1
+    stat.duration_seconds = stat.duration_seconds + elapsed_seconds
+    if failed then
+        self.error_count = self.error_count + 1
+    end
+end
+
+---@param opts table|string|nil
+---@return string
+function Service:_resolve_service_label(opts)
+    if type(opts) == "table" and type(opts.service) == "string" and opts.service ~= "" then
+        return opts.service
+    end
+    if type(opts) == "string" and opts ~= "" then
+        return opts
+    end
+    return self.name
+end
+
+---采集服务框架内建运行指标（不调用实例自定义 `metrics()` 钩子，避免嵌套重入）。
+---@param opts table|string|nil
+---@return helper.MetricFamily[]
+function Service:collect_builtin_metrics(opts)
+    local service_label = self:_resolve_service_label(opts)
+    local reg = Metrics:new({ service = service_label })
+
+    reg:define("skynet_service_commands_total", "counter", "Total number of service commands invoked")
+    reg:define(
+        "skynet_service_command_duration_seconds_sum",
+        "counter",
+        "Total time spent executing service commands in seconds"
+    )
+    reg:define("skynet_service_errors_total", "counter", "Total number of service command errors")
+    reg:define("skynet_service_active_commands", "gauge", "Current number of in-flight service commands")
+    reg:define("skynet_service_memory_bytes", "gauge", "Lua VM memory usage in bytes")
+
+    for command_name, stat in pairs(self.command_metrics) do
+        reg:inc("skynet_service_commands_total", { command = command_name }, stat.calls)
+        reg:inc("skynet_service_command_duration_seconds_sum", { command = command_name }, stat.duration_seconds)
+    end
+    reg:inc("skynet_service_errors_total", nil, self.error_count)
+    reg:set("skynet_service_active_commands", nil, self.active_commands)
+    reg:set("skynet_service_memory_bytes", nil, collectgarbage("count") * 1024)
+
+    if type(skynet.mqlen) == "function" then
+        local ok, mqlen = pcall(skynet.mqlen)
+        if ok and type(mqlen) == "number" then
+            reg:define("skynet_service_mqlen", "gauge", "Pending Skynet message queue length")
+            reg:set("skynet_service_mqlen", nil, mqlen)
+        end
+    end
+    if type(skynet.task) == "function" then
+        local ok, tasks = pcall(skynet.task)
+        if ok and type(tasks) == "number" then
+            reg:define("skynet_service_tasks", "gauge", "Current number of pending Skynet tasks")
+            reg:set("skynet_service_tasks", nil, tasks)
+        end
+    end
+
+    return reg:export()
+end
+
+---合并框架内建指标与实例可选非让出 `metrics()` 钩子返回指标。
+---@param opts table|string|nil
+---@return helper.MetricFamily[]
+function Service:_collect_metrics(opts)
+    local service_label = self:_resolve_service_label(opts)
+    local builtin = self:collect_builtin_metrics(service_label)
+    if self.state == "ready" and type(self.instance.metrics) == "function" then
+        local custom = self.instance:metrics(service_label)
+        if type(custom) == "table" then
+            return Metrics.merge({ builtin, custom })
+        end
+    end
+    return builtin
 end
 
 ---计数覆盖让出期间，异常也必须释放占用。
@@ -54,7 +218,8 @@ end
 ---@param ... any
 ---@return base_error
 ---@return any ...
-function Service:invoke(context, command, ...)
+function Service:_execute(context, command, ...)
+    local allowed = self.instance.commands ~= nil and self.instance.commands[command] == true
     if command == "status" then
         return base_error.succ,
             self.state == "ready" and self.instance.status and self.instance:status() or self.state
@@ -65,6 +230,7 @@ function Service:invoke(context, command, ...)
         end
         self.owner = context.source
         self.state = "initializing"
+        apply_initial_log_level(...)
         if self.instance.init then
             assert(self:_invoke("init", ...) ~= false, "服务初始化失败")
         end
@@ -111,7 +277,15 @@ function Service:invoke(context, command, ...)
         end
         return succeeded and base_error.succ or base_error.call_fail, succeeded
     end
-    local allowed = self.instance.commands[command] == true
+    if command == "set_log_level" and not allowed then
+        local level = ...
+        log.set_level(level)
+        return base_error.succ, { ok = true, level = log.get_level() }
+    end
+    if command == "metrics" and not allowed then
+        local opts = ...
+        return base_error.succ, self:_collect_metrics(opts)
+    end
     local cleanup = (self.state == "closing" or self.close_result ~= nil) and self.instance.closing_commands
         and self.instance.closing_commands[command]
     if not allowed or (self.state ~= "ready" and not cleanup) then
@@ -119,6 +293,24 @@ function Service:invoke(context, command, ...)
         return base_error.invalid_command
     end
     return base_error.succ, self:_invoke(command, context, ...)
+end
+
+---@param context base.CommandContext
+---@param command string
+---@param ... any
+---@return base_error
+---@return any ...
+function Service:invoke(context, command, ...)
+    local started, scale = clock_start()
+    local result = table.pack(pcall(self._execute, self, context, command, ...))
+    local elapsed = clock_elapsed(started, scale)
+    if not result[1] then
+        self:_record_command(command, elapsed, true)
+        error(result[2], 0)
+    end
+    local code = result[2]
+    self:_record_command(command, elapsed, code == base_error.call_fail)
+    return table.unpack(result, 2, result.n)
 end
 
 ---@param session integer

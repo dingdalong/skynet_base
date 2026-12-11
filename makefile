@@ -29,7 +29,8 @@ FORMAT_RUN = $(DEV_RUN) --network none --user "$$(id -u):$$(id -g)" -e HOME=/tmp
 .PHONY: help check-submodules check-sdk build-image runtime-image images dev-image formatter-image \
 	export-env import-env dev-shell \
 	test test-protobuf-shared test-hotfix-runtime test-service-runtime \
-	test-shutdown-runtime test-hotfix-watch test-cluster-auth test-example test-integration \
+	test-shutdown-runtime test-hotfix-watch test-cluster-auth test-http-metrics \
+	test-example test-integration \
 	format format-changed check-format check
 
 help:
@@ -42,7 +43,7 @@ help:
 		"  make dev-shell        以离线 dev 容器打开交互式开发终端" \
 		"  make check-sdk        校验底座纯净度、文档覆盖与 SB-* 经验库" \
 		"  make test             运行底座离线 Busted 单元测试" \
-		"  make test-integration 运行底座 6 项 Skynet 集成冒烟测试" \
+		"  make test-integration 运行底座 7 项 Skynet 集成冒烟测试" \
 		"  make test-example     验证最小三层起手骨架（运行冒烟与离线示例镜像构建）" \
 		"  make check-format     检查底座源码与配置文件格式" \
 		"  make check            执行底座完整门禁（与 GitHub Actions CI 一致）"
@@ -110,6 +111,9 @@ test-hotfix-watch: $(DEV_IMAGE_DEP)
 test-cluster-auth: $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/cluster_auth_smoke.sh
 
+test-http-metrics: $(DEV_IMAGE_DEP)
+	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/http_metrics_smoke.sh
+
 test-example: $(RUNTIME_IMAGE_DEP) $(DEV_IMAGE_DEP)
 	@$(DEV_RUN) "$(DEV_IMAGE)" sh tests/integration/example_smoke.sh
 	@sh -eu -c ' \
@@ -131,7 +135,7 @@ test-example: $(RUNTIME_IMAGE_DEP) $(DEV_IMAGE_DEP)
 	'
 
 test-integration: $(DEV_IMAGE_DEP)
-	@$(MAKE) DEV_IMAGE_DEP= test-protobuf-shared test-hotfix-runtime test-service-runtime test-shutdown-runtime test-hotfix-watch test-cluster-auth
+	@$(MAKE) DEV_IMAGE_DEP= test-protobuf-shared test-hotfix-runtime test-service-runtime test-shutdown-runtime test-hotfix-watch test-cluster-auth test-http-metrics
 
 format: $(FORMAT_IMAGE_DEP)
 	@$(FORMAT_RUN) lua tools/format_sources.lua --root "$(BASE_ROOT)" --scope "$(SCOPE)"

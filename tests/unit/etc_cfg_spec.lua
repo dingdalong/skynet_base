@@ -271,4 +271,71 @@ describe("config.loader", function()
             loader.mongo_database_env()
         end, "无法读取服务器配置 MONGO_ROOT_PASSWORD_FILE")
     end)
+
+    it("校验 runtime.log_level 默认值、合法值与环境变量覆盖，拒绝非法级别", function()
+        local built = loader.build(common_config(), {})
+        assert.are.equal("info", built.runtime.log_level)
+
+        for _, level in ipairs({ "debug", "info", "warn", "error" }) do
+            local cfg = loader.build(common_config(), { runtime = { log_level = level } })
+            assert.are.equal(level, cfg.runtime.log_level)
+        end
+
+        assert_build_error(function(_, ov) ov.runtime.log_level = "trace" end, "runtime.log_level")
+        assert_build_error(function(_, ov) ov.runtime.log_level = "" end, "runtime.log_level")
+        assert_build_error(function(_, ov) ov.runtime.log_level = 10 end, "runtime.log_level")
+
+        local saved_getenv = os.getenv
+        finally(function() os.getenv = saved_getenv end)
+        os.getenv = function(name)
+            if name == "SKYNET_LOG_LEVEL" then return "debug" end
+            return nil
+        end
+        local env = loader.base_env()
+        assert.are.equal("debug", env.runtime.log_level)
+        local from_env = loader.build(common_config(), {}, nil, env)
+        assert.are.equal("debug", from_env.runtime.log_level)
+    end)
+
+    it("secret_file 支持可选/必填模式、去除末尾 CRLF 并保留空文件提示文案", function()
+        local crlf_path = os.tmpname()
+        local empty_crlf_path = os.tmpname()
+        local saved_getenv = os.getenv
+        finally(function()
+            os.getenv = saved_getenv
+            os.remove(crlf_path)
+            os.remove(empty_crlf_path)
+        end)
+
+        local h1 <close> = assert(io.open(crlf_path, "wb"))
+        assert(h1:write("token-value-123\r\n\r\n"))
+        assert(h1:flush())
+
+        local h2 <close> = assert(io.open(empty_crlf_path, "wb"))
+        assert(h2:write("\r\n\n"))
+        assert(h2:flush())
+
+        os.getenv = function() return nil end
+        assert.is_nil(loader.secret_file("APP_HMAC_SECRET_FILE"))
+        assert.error_matches(function()
+            loader.secret_file("APP_HMAC_SECRET_FILE", { required = true })
+        end, "缺少服务器配置环境变量 APP_HMAC_SECRET_FILE")
+        assert.error_matches(function()
+            loader.secret_file("APP_HMAC_SECRET_FILE", { required = true, field = "auth.hmac_secret" })
+        end, "缺少服务器配置环境变量 auth.hmac_secret")
+
+        os.getenv = function(name)
+            if name == "APP_HMAC_SECRET_FILE" then return crlf_path end
+            return nil
+        end
+        assert.are.equal("token-value-123", loader.secret_file("APP_HMAC_SECRET_FILE", { required = true }))
+
+        os.getenv = function(name)
+            if name == "APP_HMAC_SECRET_FILE" then return empty_crlf_path end
+            return nil
+        end
+        assert.error_matches(function()
+            loader.secret_file("APP_HMAC_SECRET_FILE")
+        end, "密码文件为空")
+    end)
 end)

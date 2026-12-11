@@ -16,10 +16,11 @@
 | 主题手册 | 你要做什么时看它 |
 | --- | --- |
 | [开发模式、目录归纳与热修规范](docs/patterns.md) | 查运行目录与多层路径、决定代码放业务仓还是进底座、扩展 `preload/luaext`、选 `class()` 还是纯模块、写 Sumneko 注释、遵循热更新编码规范 |
-| [服务生命周期与节点内 RPC](docs/service-and-rpc.md) | 启动节点、写标准 Skynet 服务、使用 `base_error`、发起节点内 `rpc.call*` 与防协程重入 |
-| [配置加载与 MongoDB 访问](docs/config-and-database.md) | 接入 `config.loader` 配置与环境变量校验、通过 `.database` 读写 MongoDB 或继承 `database.base` 建索引 |
-| [集群通信与网络层](docs/network.md) | 配置必填 `cluster.auth`（`"none"` 或 `"allowlist"`）、跨节点大小包保序、断连重连与 K8s 网络保护 |
-| [通用工具库、原生 C 扩展与测试脚手架](docs/helpers-native-and-testing.md) | 查 `helper/*`（加密/哈希/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、构建校验脚本、`testkit/*` 与 `project.mk` |
+| [服务生命周期与节点内 RPC](docs/service-and-rpc.md) | 启动节点（含多实例 `index` 注入）、写标准 Skynet 服务、使用 `base_error`、发起节点内 `rpc.call*` 与防协程重入 |
+| [内部 HTTP 服务、指标采集与日志分级](docs/http-and-metrics.md) | 搭建轻量内部 HTTP 运维端点（`http_router`/`http_server`）、采集/合并/渲染 Prometheus 指标（`helper.metrics`、`Node:metrics`）与动态切换全节点日志级别 |
+| [配置加载与 MongoDB 访问](docs/config-and-database.md) | 接入 `config.loader` 配置与 `secret_file`/`runtime.log_level` 校验、通过 `.database` 读写/原子修改 MongoDB 或继承 `database.base` 建有序索引 |
+| [集群通信与网络层](docs/network.md) | 配置必填 `cluster.auth`（`"none"` 或 `"allowlist"`）、统一本地/跨节点 `network.rpc`（含 `select_call` 与非让出 `send`）、大小包保序与断连重连 |
+| [通用工具库、原生 C 扩展与测试脚手架](docs/helpers-native-and-testing.md) | 查 `helper/*`（加密/HMAC/哈希/定时器/按键队列/令牌桶/事件总线/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、构建校验脚本、`testkit/*` 与 `project.mk` |
 | [最小三层起手骨架](examples/minimal/README.md) | 新建业务仓库（如游戏服/独立平台）时直接复制起步，含第 2 层领域中间层与第 3 层节点完整示例 |
 
 ---
@@ -104,7 +105,7 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 ```bash
 make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟、起手骨架与格式检查，与 CI 一致）
 make test                                                          # 底座离线 Busted 单元测试
-make test-integration                                              # 底座 6 项 Skynet 真实进程集成冒烟
+make test-integration                                              # 底座 7 项 Skynet 真实进程集成冒烟
 make test-example                                                  # 验证最小三层起手骨架（运行冒烟与示例镜像构建）
 make check-format                                                  # 检查底座格式与换行规范
 make check-sdk                                                     # 底座文档覆盖、SB-* 经验与纯净度门禁

@@ -25,8 +25,8 @@
 
 ### 可复用的校验器（都在 `loader.lua`）
 
-- 环境变量读取：`env`、`env_number`、`cluster_peer`、`mongo_database_env`（空字符串自动视为 `nil`）。
-- 类型与格式校验：`integer_field`、`string_field`、`table_field`、`boolean_field`、`endpoint_field`（`host:port`）、`safe_absolute_path`（禁 `..`）。
+- 环境变量读取：`env`、`env_number`、`secret_file(env_name, opts?)`（支持 `required`/`field`，自动去除末尾 `CRLF` 并拦截空密钥文件）、`cluster_peer`、`mongo_database_env`（空字符串自动视为 `nil`）；底座 `base_env()` 同时支持 `NODE_CONTROL_DIR`、`SKYNET_DEBUG_CONSOLE_PORT` 与 `SKYNET_LOG_LEVEL`。
+- 类型与格式校验：`integer_field`、`string_field`、`table_field`、`boolean_field`、`endpoint_field`（`host:port`）、`safe_absolute_path`（禁 `..`）；`runtime.log_level` 默认 `"info"`，仅允许 `"debug"|"info"|"warn"|"error"`。
 - 单元测试直接调用纯函数 `loader.build(common, override, schema, env)`，无需污染进程环境变量。
 
 ### 红线
@@ -42,15 +42,15 @@
 
 业务服务统一用 `rpc.call(".database", cmd, collection, ...)`（关键持久化用 `rpc.call_no_timeout`）调用基类命令：
 
-- 查询：`find`、`find_one`、`find_page(collection, filter, after?)`（按 `_id` 游标分页，单页上限 64 条或 1 MiB，避免超大 RPC 帧）。
-- 写入：`insert`、`replace_one`、`store_fields`（均内置 `writeConcern: { w = 1, j = true }`，返回确认影响的条数）。
+- 查询：`find(collection, filter, opts_or_projection?)`（支持投影表或 `{ projection, sort, skip, limit }` 选项）、`find_one(collection, filter, projection?)`、`find_page(collection, filter, after?)`（按 `_id` 游标分页，单页上限 64 条或 1 MiB，避免超大 RPC 帧）。
+- 写入与原子操作：`insert`、`replace_one`、`store_fields(collection, key, fields, opts?)`（默认 `upsert = true`，返回匹配/影响条数）、`update_fields(collection, filter, fields, opts?)`（默认 `upsert = false`，返回 `matched, modified`，适用于条件/CAS 更新）、`delete_one(collection, filter)`（校验非空 `filter` 且 `limit = 1`）、`find_and_modify(collection, opts)`（白名单校验 `query`/`sort`/`remove`/`update`/`new`/`fields`/`upsert`，并将 `bson.null` 归一化为 `nil`）；全部写入均内置 `writeConcern: { w = 1, j = true }`。
 
 ### 何时继承 `database.base`
 
 基类默认 `initial_collection = nil`（仅校验连接与认证，不假定任何具体集合名）。当节点需要**预建集合/自定义索引**（唯一索引、TTL 索引）或**带校验的原子更新命令**时：
 
 1. 在本项目（或中间层）新建 `src/service/database/init.lua`（或子类模块），通过 `setmetatable(class(), { __index = Base })` 继承 `database.base`，并用元表继承 `Base.commands`。
-2. 覆盖 `initial_collection`，在 `init()` 中先调 `Base.init(self)` 再建集合与索引；可复用的保护方法见 [base.lua](../src/service/database/base.lua) 中的 `ensure_collection`、`write`、`get_collection`、`collect`。
+2. 覆盖 `initial_collection`，在 `init()` 中先调 `Base.init(self)` 再建集合与索引；可复用的保护方法（**不**加入 `Database.commands`）见 [base.lua](../src/service/database/base.lua) 中的 `ensure_collection`、`ensure_indexes(collection, indexes)`（使用 `bson.encode_order` 保证复合索引字段顺序确定，拒绝无序多键 map，支持 `unique`、`name`、`sparse`、`expireAfterSeconds` TTL 与 `writeConcern`）、`write`、`get_collection`、`collect`。
 3. 在项目 `etc/cfg/common.lua` 将 `database.service` 设为对应服务模块名（例如 `"database"`）。
 
 ### 避坑边界

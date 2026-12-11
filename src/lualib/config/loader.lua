@@ -1,11 +1,23 @@
 local Loader = {}
 
+local LOG_LEVELS = {
+    debug = true,
+    info = true,
+    warn = true,
+    error = true,
+}
+
 ---@class server.RuntimeConfig
 ---@field control_dir string 控制文件目录
 ---@field debug_console_port integer? 调试控制台端口（可选）
+---@field log_level ("debug"|"info"|"warn"|"error")? 日志级别（可选，默认 info）
 ---@field base_root string 底座根目录
 ---@field skynet_root string Skynet 根目录
 ---@field layer_roots string? 规范化后的多层根目录列表（分号分隔）
+
+---@class config.SecretFileOptions
+---@field required boolean? 未设置环境变量时是否报错（默认 false）
+---@field field string? 报错提示中使用的字段名（默认 env_name）
 
 ---@class server.DatabaseConfig
 ---@field host string
@@ -150,6 +162,7 @@ function Loader.defaults()
         worker_thread = tonumber(skynet.getenv("thread")),
         runtime = {
             control_dir = "/tmp",
+            log_level = "info",
             base_root = skynet.getenv("base_root"),
             skynet_root = skynet.getenv("skynet_root"),
             layer_roots = skynet.getenv("layer_roots"),
@@ -163,10 +176,12 @@ function Loader.base_env()
     local env = {}
     local control_dir = Loader.env("NODE_CONTROL_DIR")
     local debug_port = Loader.env_number("SKYNET_DEBUG_CONSOLE_PORT")
-    if control_dir or debug_port ~= nil then
+    local log_level = Loader.env("SKYNET_LOG_LEVEL")
+    if control_dir or debug_port ~= nil or log_level then
         env.runtime = {
             control_dir = control_dir,
             debug_console_port = debug_port,
+            log_level = log_level,
         }
     end
     return env
@@ -201,9 +216,29 @@ local function read_secret_file(path, field)
     local content = file:read("a")
     file:close()
     assert(type(content) == "string", string.format("无法读取服务器配置 %s 指向的文件 %s", field, path))
-    local trimmed = content:gsub("\n+$", "")
+    local trimmed = content:gsub("[\r\n]+$", "")
     assert(trimmed ~= "", string.format("服务器配置 %s 指向的密码文件为空", field))
     return trimmed
+end
+
+---从环境变量指向的密钥文件读取内容，去除末尾回车和换行；未设置时默认返回 nil。
+---@param env_name string
+---@param opts config.SecretFileOptions?
+---@return string?
+function Loader.secret_file(env_name, opts)
+    Loader.string_field(env_name, "env_name")
+    if opts ~= nil then
+        assert(type(opts) == "table", "secret_file 选项必须是 table")
+    end
+    local field = (opts and opts.field) or env_name
+    local path = Loader.env(env_name)
+    if not path then
+        if opts and opts.required then
+            error(string.format("缺少服务器配置环境变量 %s", field))
+        end
+        return nil
+    end
+    return read_secret_file(path, field)
 end
 
 ---读取 MongoDB 环境变量覆盖。
@@ -211,8 +246,7 @@ end
 function Loader.mongo_database_env()
     local host = Loader.env("MONGO_HOST")
     local port = Loader.env_number("MONGO_PORT")
-    local password_file = Loader.env("MONGO_ROOT_PASSWORD_FILE")
-    local password = password_file and read_secret_file(password_file, "MONGO_ROOT_PASSWORD_FILE") or nil
+    local password = Loader.secret_file("MONGO_ROOT_PASSWORD_FILE")
     if not host and port == nil and not password then
         return nil
     end
@@ -300,6 +334,12 @@ local function validate_base(config)
     assert(runtime.control_dir ~= "", "服务器配置 runtime.control_dir 不能是根目录")
     if runtime.debug_console_port ~= nil then
         Loader.integer_field(runtime.debug_console_port, "runtime.debug_console_port", 1, 65535)
+    end
+    if runtime.log_level == nil then
+        runtime.log_level = "info"
+    else
+        local level = Loader.string_field(runtime.log_level, "runtime.log_level")
+        assert(LOG_LEVELS[level], "服务器配置 runtime.log_level 必须是 debug、info、warn 或 error")
     end
     if config.cluster ~= nil then
         validate_cluster(Loader.table_field(config.cluster, "cluster"))

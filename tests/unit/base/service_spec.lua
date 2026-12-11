@@ -246,4 +246,194 @@ describe("service", function()
             end
         end
     end)
+
+    it("初始化时可选应用 etc.cfg.runtime.log_level，并允许 params.log_level 覆盖", function()
+        local log = require("log")
+        assert.are.equal("info", log.get_level())
+
+        package.loaded["etc.cfg"] = { runtime = { log_level = "warn" } }
+        assert.are.equal(base_error.succ, runtime:invoke({ source = 9 }, "init", {}))
+        assert.are.equal("warn", log.get_level())
+        assert.same({}, logs)
+
+        local second = require("service"):new(instance)
+        assert.are.equal(base_error.succ, second:invoke({ source = 9 }, "init", { log_level = "debug" }))
+        assert.are.equal("debug", log.get_level())
+    end)
+
+    it("内建 set_log_level 命令可切换日志级别，并允许服务自定义覆盖", function()
+        local log = require("log")
+        runtime:invoke({ source = 9 }, "init", {})
+        local code, payload = runtime:invoke({ source = 8 }, "set_log_level", "debug")
+        assert.are.equal(base_error.succ, code)
+        assert.same({ ok = true, level = "debug" }, payload)
+        assert.are.equal("debug", log.get_level())
+
+        runtime:dispatch(1, 8, "set_log_level", "invalid_level")
+        assert.same(table.pack(base_error.call_fail), result)
+
+        local custom_calls = {}
+        instance.commands.set_log_level = true
+        instance.set_log_level = function(_, context, level)
+            custom_calls[#custom_calls + 1] = { context.source, level }
+            return { custom = true, level = level }
+        end
+        local custom_code, custom_payload = runtime:invoke({ source = 7 }, "set_log_level", "warn")
+        assert.are.equal(base_error.succ, custom_code)
+        assert.same({ custom = true, level = "warn" }, custom_payload)
+        assert.same({ { 7, "warn" } }, custom_calls)
+    end)
+
+    it("内建 metrics 统计命令耗时、错误与未知命令归桶，支持 hpc/now 与可选 Skynet 统计", function()
+        local Metrics = require("helper.metrics")
+        local hpc_ns = 1000000000
+        package.loaded["skynet"].hpc = function()
+            return hpc_ns
+        end
+        package.loaded["skynet"].mqlen = function()
+            return 5
+        end
+        package.loaded["skynet"].task = function()
+            return 12
+        end
+        instance.echo = function(_, context, ...)
+            hpc_ns = hpc_ns + 25000000
+            return context.source, ...
+        end
+
+        runtime:invoke({ source = 9 }, "init", {})
+        runtime:invoke({ source = 8 }, "echo", "a")
+        runtime:invoke({ source = 8 }, "echo", "b")
+        runtime:invoke({ source = 8 }, "unknown_one")
+        runtime:invoke({ source = 8 }, "unknown_two")
+        runtime:dispatch(1, 8, "failure")
+
+        local code, families = runtime:invoke({ source = 8 }, "metrics")
+        assert.are.equal(base_error.succ, code)
+
+        local by_name = {}
+        for _, family in ipairs(families) do
+            by_name[family.name] = family
+        end
+
+        local cmd_counts = {}
+        for _, sample in ipairs(by_name.skynet_service_commands_total.samples) do
+            assert.are.equal("test", sample.labels.service)
+            cmd_counts[sample.labels.command] = sample.value
+        end
+        assert.are.equal(1, cmd_counts.init)
+        assert.are.equal(2, cmd_counts.echo)
+        assert.are.equal(1, cmd_counts.failure)
+        assert.are.equal(2, cmd_counts.__unknown__)
+        assert.is_nil(cmd_counts.unknown_one)
+        assert.is_nil(cmd_counts.unknown_two)
+
+        local echo_duration
+        for _, sample in ipairs(by_name.skynet_service_command_duration_seconds_sum.samples) do
+            if sample.labels.command == "echo" then
+                echo_duration = sample.value
+            end
+        end
+        assert.is_true(math.abs(echo_duration - 0.05) < 1e-9)
+        assert.are.equal(1, by_name.skynet_service_errors_total.samples[1].value)
+        assert.are.equal(0, by_name.skynet_service_active_commands.samples[1].value)
+        assert.is_true(by_name.skynet_service_memory_bytes.samples[1].value > 0)
+        assert.are.equal(5, by_name.skynet_service_mqlen.samples[1].value)
+        assert.are.equal(12, by_name.skynet_service_tasks.samples[1].value)
+
+        local rendered = Metrics.render(families)
+        assert.matches('skynet_service_commands_total{command="__unknown__",service="test"} 2', rendered, 1, true)
+        assert.matches('skynet_service_errors_total{service="test"} 1', rendered, 1, true)
+    end)
+
+    it("metrics 在缺少 skynet.hpc 时回退 skynet.now，并支持在途命令与钩子合并", function()
+        local Metrics = require("helper.metrics")
+        local now_ticks = 100
+        package.loaded["skynet"].now = function()
+            return now_ticks
+        end
+
+        local hook_calls = 0
+        instance.metrics = function(_, service_label)
+            hook_calls = hook_calls + 1
+            local reg = Metrics:new({ service = service_label })
+            reg:define("custom_jobs_total", "counter", "Custom jobs processed")
+            reg:inc("custom_jobs_total", nil, 7)
+            return reg
+        end
+
+        -- 未就绪时不调用实例 metrics 钩子，仅返回内建指标。
+        local pre_code, pre_families = runtime:invoke({ source = 8 }, "metrics")
+        assert.are.equal(base_error.succ, pre_code)
+        assert.are.equal(0, hook_calls)
+        for _, family in ipairs(pre_families) do
+            assert.are_not.equal("custom_jobs_total", family.name)
+            assert.are_not.equal("skynet_service_mqlen", family.name)
+            assert.are_not.equal("skynet_service_tasks", family.name)
+        end
+
+        instance.echo = function()
+            now_ticks = now_ticks + 15
+            coroutine.yield()
+            return "ok"
+        end
+        runtime:invoke({ source = 9 }, "init", {})
+
+        local worker = coroutine.create(function()
+            runtime:invoke({ source = 8 }, "echo")
+        end)
+        assert.is_true(coroutine.resume(worker))
+
+        local mid_code, mid_families = runtime:invoke({ source = 8 }, "metrics", { service = ".worker_1" })
+        assert.are.equal(base_error.succ, mid_code)
+        assert.are.equal(1, hook_calls)
+
+        local by_name = {}
+        for _, family in ipairs(mid_families) do
+            by_name[family.name] = family
+        end
+        assert.are.equal(1, by_name.skynet_service_active_commands.samples[1].value)
+        assert.are.equal(".worker_1", by_name.skynet_service_active_commands.samples[1].labels.service)
+        assert.are.equal(7, by_name.custom_jobs_total.samples[1].value)
+        assert.are.equal(".worker_1", by_name.custom_jobs_total.samples[1].labels.service)
+
+        assert.is_true(coroutine.resume(worker))
+
+        -- 实例钩子返回导出数组同样正确合并，且使用 skynet.now 计算耗时。
+        instance.metrics = function()
+            return {
+                {
+                    name = "custom_queue_depth",
+                    type = "gauge",
+                    help = "Queue depth",
+                    samples = { { labels = { service = "test" }, value = 3 } },
+                },
+            }
+        end
+        local post_code, post_families = runtime:invoke({ source = 8 }, "metrics")
+        assert.are.equal(base_error.succ, post_code)
+        local post_map = {}
+        for _, family in ipairs(post_families) do
+            post_map[family.name] = family
+        end
+        assert.are.equal(3, post_map.custom_queue_depth.samples[1].value)
+        local echo_duration
+        for _, sample in ipairs(post_map.skynet_service_command_duration_seconds_sum.samples) do
+            if sample.labels.command == "echo" then
+                echo_duration = sample.value
+            end
+        end
+        assert.is_true(math.abs(echo_duration - 0.15) < 1e-9)
+    end)
+
+    it("服务声明自定义 metrics 命令时让位给实例自身实现", function()
+        instance.commands.metrics = true
+        instance.metrics = function(_, context, opts)
+            return { custom = true, source = context.source, opts = opts }
+        end
+        runtime:invoke({ source = 9 }, "init", {})
+        local code, payload = runtime:invoke({ source = 42 }, "metrics", { timeout_ticks = 50 })
+        assert.are.equal(base_error.succ, code)
+        assert.same({ custom = true, source = 42, opts = { timeout_ticks = 50 } }, payload)
+    end)
 end)

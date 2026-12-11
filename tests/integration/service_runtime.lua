@@ -83,12 +83,12 @@ skynet.start(function()
         assert(lfs.mkdir(temp_dir))
         assert(lfs.mkdir(temp_dir .. "/database"))
         local base_source = read_all("src/service/database/base.lua")
-        local needle = "function Database:find_one(_, collection, filter)\n"
-            .. "    return get_collection(self.db, collection):findOne(filter)\nend"
+        local needle = "function Database:find_one(_, collection, filter, projection)\n"
+            .. "    return get_collection(self.db, collection):findOne(filter, projection)\nend"
         local patched_base, replaced = base_source:gsub(
             needle:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"),
-            "function Database:find_one(_, collection, filter)\n"
-            .. "    local doc = get_collection(self.db, collection):findOne(filter)\n"
+            "function Database:find_one(_, collection, filter, projection)\n"
+            .. "    local doc = get_collection(self.db, collection):findOne(filter, projection)\n"
             .. "    if doc then doc.source = 'base-v2' end\n"
             .. "    return doc\nend",
             1
