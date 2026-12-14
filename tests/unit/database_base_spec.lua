@@ -503,5 +503,104 @@ describe("database.base", function()
                 })
             end)
         end)
+
+        it("托管于 Service 关闭时等待在途写入完成后再断开数据库连接", function()
+            local base_error = require("base_error")
+            local waiting = {}
+            local disconnected = false
+            local events = {}
+            local svc_scope = Scope.new({
+                ["service"] = false,
+                ["log"] = false,
+                ["hotfix"] = { install_debug_command = function() end },
+                ["etc.cfg"] = {
+                    database = { host = "127.0.0.1", port = 27017, name = "test_db", password = "secret" },
+                    runtime = {},
+                },
+                ["skynet.db.mongo"] = {
+                    client = function()
+                        local fake_db = {
+                            runCommand = function()
+                                events[#events + 1] = "write_start"
+                                coroutine.yield()
+                                assert.is_false(disconnected, "在途写入完成前绝不能断开数据库连接")
+                                events[#events + 1] = "write_end"
+                                return { ok = 1, n = 1, nModified = 1 }
+                            end,
+                        }
+                        return {
+                            getDB = function() return fake_db end,
+                            disconnect = function()
+                                disconnected = true
+                                events[#events + 1] = "disconnect"
+                            end,
+                        }
+                    end,
+                },
+                ["database.base"] = false,
+                skynet = {
+                    error = function() end,
+                    wait = function(co)
+                        waiting[co] = true
+                        coroutine.yield()
+                    end,
+                    wakeup = function(co)
+                        if waiting[co] then
+                            waiting[co] = nil
+                            assert(coroutine.resume(co))
+                        end
+                    end,
+                },
+            })
+            local ok_run, err_run = pcall(function()
+                local svc_env = setmetatable({ SERVICE_NAME = "database" }, { __index = _ENV })
+                local svc_path = assert(package.searchpath("service", package.path))
+                package.loaded["service"] = assert(loadfile(svc_path, "t", svc_env))()
+                local Service = require("service")
+                local DbClass = require("database.base")
+                local db_inst = DbClass:new()
+                local runtime = Service:new(db_inst)
+
+                assert.are.equal(base_error.succ, runtime:invoke({ source = 9 }, "init", {}))
+
+                local write_code, write_res
+                local write_co = coroutine.create(function()
+                    write_code, write_res = runtime:invoke(
+                        { source = 8 },
+                        "update_fields",
+                        "players",
+                        { player_id = "p1" },
+                        { ["$set"] = { gold = 99 } }
+                    )
+                end)
+                assert.is_true(coroutine.resume(write_co))
+                assert.are.equal(1, runtime.active_commands)
+
+                local close_code, close_ok
+                local close_co = coroutine.create(function()
+                    close_code, close_ok = runtime:invoke({ source = 9 }, "close")
+                end)
+                assert.is_true(coroutine.resume(close_co))
+                -- 关闭开始后立即拒绝新写入，但绝不提前断开已有连接。
+                assert.is_false(disconnected)
+                assert.is_not_nil(db_inst.client)
+                assert.are.equal(
+                    base_error.invalid_command,
+                    runtime:invoke({ source = 8 }, "find_one", "players", { player_id = "p1" })
+                )
+
+                -- 在途写入完成后才调用 Database:close() 断开连接。
+                assert.is_true(coroutine.resume(write_co))
+                assert.are.equal(base_error.succ, write_code)
+                assert.are.equal(1, write_res)
+                assert.are.equal(base_error.succ, close_code)
+                assert.is_true(close_ok)
+                assert.is_true(disconnected)
+                assert.is_nil(db_inst.client)
+                assert.same({ "write_start", "write_end", "disconnect" }, events)
+            end)
+            svc_scope:restore()
+            assert.is_true(ok_run, tostring(err_run))
+        end)
     end)
 end)

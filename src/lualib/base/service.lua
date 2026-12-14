@@ -13,6 +13,23 @@ local BUILTIN_COMMANDS = {
     set_log_level = true,
 }
 
+local SERVICE_CLOSE_GUARD_MT = {
+    __close = function(guard)
+        if not guard.finished then
+            local svc = guard.service
+            svc.drain_waiter = nil
+            svc.state = "failed"
+            guard.attempt.succeeded = false
+            if svc.close_attempt == guard.attempt then
+                svc.close_attempt = nil
+            end
+            for _, waiter in ipairs(guard.attempt.waiters) do
+                skynet.wakeup(waiter)
+            end
+        end
+    end,
+}
+
 ---@class base.CommandContext
 ---@field source integer
 ---@field session integer
@@ -21,6 +38,10 @@ local BUILTIN_COMMANDS = {
 ---@field calls integer
 ---@field duration_seconds number
 
+---@class base.CloseAttempt
+---@field waiters thread[]
+---@field succeeded boolean
+
 ---@class base.Service
 ---@field new fun(self: base.Service, instance: table): base.Service
 ---@field instance table
@@ -28,8 +49,7 @@ local BUILTIN_COMMANDS = {
 ---@field state "created"|"initializing"|"ready"|"closing"|"closed"|"failed"
 ---@field owner integer?
 ---@field active_commands integer
----@field close_result boolean?
----@field close_waiters thread[]?
+---@field close_attempt base.CloseAttempt?
 ---@field drain_waiter thread?
 ---@field command_metrics table<string, base.CommandMetric>
 ---@field error_count integer
@@ -89,8 +109,7 @@ function Service:ctor(instance)
     self.owner = nil
     self.state = "created"
     self.active_commands = 0
-    self.close_result = nil
-    self.close_waiters = nil
+    self.close_attempt = nil
     self.drain_waiter = nil
     self.command_metrics = {}
     self.error_count = 0
@@ -243,21 +262,38 @@ function Service:_execute(context, command, ...)
         if context.source ~= self.owner then
             return base_error.invalid_command
         end
-        if self.close_result ~= nil then
-            return self.close_result and base_error.succ or base_error.call_fail, self.close_result
+        if self.state == "closed" then
+            return base_error.succ, true
         end
         if self.state == "closing" then
+            local attempt = assert(self.close_attempt)
             local co = coroutine.running()
-            self.close_waiters[#self.close_waiters + 1] = co
+            attempt.waiters[#attempt.waiters + 1] = co
             skynet.wait(co)
-            return self.close_result and base_error.succ or base_error.call_fail, self.close_result
+            return attempt.succeeded and base_error.succ or base_error.call_fail, attempt.succeeded
         end
         self.state = "closing"
-        self.close_waiters = {}
+        local attempt = { waiters = {}, succeeded = false }
+        self.close_attempt = attempt
+        local close_guard <close> = setmetatable({
+            service = self,
+            attempt = attempt,
+            finished = false,
+        }, SERVICE_CLOSE_GUARD_MT)
+        local _ = close_guard
+        -- 先拒绝新业务命令并等待所有已受理的在途命令执行完毕，再调用 instance:close() 释放底层资源
+        -- （避免数据库/Redis 等服务在在途读写完成前提前断开连接）。
+        while self.active_commands > 0 do
+            local co = coroutine.running()
+            self.drain_waiter = co
+            skynet.wait(co)
+        end
+        self.drain_waiter = nil
         local ok, result = true, true
         if self.instance.close then
             ok, result = pcall(self.instance.close, self.instance)
         end
+        -- 若 instance:close() 期间有显式放行的 closing_commands 在途，收尾再等其归零。
         while self.active_commands > 0 do
             local co = coroutine.running()
             self.drain_waiter = co
@@ -265,11 +301,11 @@ function Service:_execute(context, command, ...)
         end
         self.drain_waiter = nil
         local succeeded = ok and result ~= false
-        self.close_result = succeeded
+        attempt.succeeded = succeeded
+        self.close_attempt = nil
         self.state = succeeded and "closed" or "failed"
-        local waiters = self.close_waiters
-        self.close_waiters = nil
-        for _, waiter in ipairs(waiters) do
+        close_guard.finished = true
+        for _, waiter in ipairs(attempt.waiters) do
             skynet.wakeup(waiter)
         end
         if not succeeded then
@@ -286,7 +322,8 @@ function Service:_execute(context, command, ...)
         local opts = ...
         return base_error.succ, self:_collect_metrics(opts)
     end
-    local cleanup = (self.state == "closing" or self.close_result ~= nil) and self.instance.closing_commands
+    local cleanup = (self.state == "closing" or self.state == "closed" or self.state == "failed")
+        and self.instance.closing_commands
         and self.instance.closing_commands[command]
     if not allowed or (self.state ~= "ready" and not cleanup) then
         log.info(SERVICE_NAME, "dispatch", "拒绝命令 command=%s state=%s", tostring(command), self.state)

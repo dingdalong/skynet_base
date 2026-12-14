@@ -19,7 +19,9 @@ describe("node", function()
                 return "ok", "已生效 files=" .. table.concat(paths, ",")
             end,
             close = function(self)
-                assert.are.equal(#instance.services, #calls)
+                if not self.closed then
+                    assert.are.equal(#instance.services, #calls)
+                end
                 self.closed = true
             end,
         }
@@ -182,6 +184,7 @@ describe("node", function()
         assert.are.equal(require("node").Node, getmetatable(instance))
         assert.are.equal("[main] init 服务就绪", logs[#logs])
         assert.is_true(instance:close())
+        assert.is_nil(files["/ctrl/skynet-ready"])
         assert.is_true(instance:close())
         assert.is_true(watcher.closed)
         local closed = {}
@@ -309,16 +312,148 @@ describe("node", function()
         }, "\n")), result)
     end)
 
-    it("关闭异常继续清理其余服务并报告失败", function()
+    it("关闭失败立即停止并保留后续依赖，人工重试时跳过已关闭服务继续完成", function()
         start()
+        local fail_addr = 13
+        local close_calls = {}
         local original_call = package.loaded["rpc"].call_no_timeout
         package.loaded["rpc"].call_no_timeout = function(address, command, ...)
-            if address == 15 then return base_error.call_fail end
+            if command == "close" then
+                close_calls[#close_calls + 1] = address
+                if address == fail_addr then
+                    return base_error.call_fail, false
+                end
+            end
             return original_call(address, command, ...)
         end
+        -- 首次关服：15、14 关闭成功；13 失败后立即停止，12、11、10（底层依赖）保持未关闭。
         assert.is_false(instance:close())
-        assert.is_false(instance.services[6].closed)
-        assert.is_true(instance.services[1].closed)
+        assert.is_nil(files["/ctrl/skynet-ready"])
+        assert.are.equal("failed", instance.state)
+        assert.same({ 15, 14, 13 }, close_calls)
+        assert.is_true(instance.services[6].closed)
+        assert.is_true(instance.services[5].closed)
+        assert.is_false(instance.services[4].closed)
+        assert.is_nil(instance.services[3].closed)
+        assert.is_nil(instance.services[2].closed)
+        assert.is_nil(instance.services[1].closed)
+        -- 故障恢复后再次关服：跳过已关闭的 15、14，从 13 继续并关闭剩余依赖 12、11、10。
+        fail_addr = nil
+        assert.is_true(instance:close())
+        assert.are.equal("closed", instance.state)
+        assert.same({ 15, 14, 13, 13, 12, 11, 10 }, close_calls)
+        for _, service in ipairs(instance.services) do
+            assert.is_true(service.closed)
+        end
+    end)
+
+    it("关服失败不退出进程且允许通过 shutdown 与控制文件再次触发直至成功退出", function()
+        start()
+        local should_fail = true
+        local close_calls = {}
+        local original_call = package.loaded["rpc"].call_no_timeout
+        package.loaded["rpc"].call_no_timeout = function(address, command, ...)
+            if command == "close" then
+                close_calls[#close_calls + 1] = address
+                if should_fail and address == 12 then
+                    return base_error.call_fail, false
+                end
+            end
+            return original_call(address, command, ...)
+        end
+
+        local loop = coroutine.create(forks[1])
+        files["/ctrl/skynet-stop"] = ""
+        assert.is_true(coroutine.resume(loop))
+        assert.are.equal("suspended", coroutine.status(loop))
+        assert.is_true(instance.shutdown_started)
+        assert.are.equal(2, #forks)
+
+        -- 第 1 次 shutdown 失败：不调 os.exit、复位 shutdown_started、保留 failed 状态与未关闭依赖。
+        forks[2]()
+        assert.same({}, exits)
+        assert.are.equal("failed", instance.state)
+        assert.is_false(instance.shutdown_started)
+        assert.is_nil(instance.services[1].closed)
+        assert.same({ 15, 14, 13, 12 }, close_calls)
+
+        -- failed 态不再响应热修请求，但控制文件轮询仍可再次受理 skynet-stop。
+        files["/ctrl/skynet-hotfix"] = "token-blocked\nsrc/service/a.lua\n"
+        assert.is_true(coroutine.resume(loop))
+        assert.is_nil(watcher.requested)
+
+        -- 故障恢复后再次写入 skynet-stop：从 12 继续并正常 exit(0)。
+        should_fail = false
+        files["/ctrl/skynet-stop"] = ""
+        assert.is_true(coroutine.resume(loop))
+        assert.are.equal(3, #forks)
+        forks[3]()
+        assert.are.equal("closed", instance.state)
+        assert.same({ 0 }, exits)
+        assert.same({ 15, 14, 13, 12, 12, 11, 10 }, close_calls)
+        -- 节点 closed 后轮询协程自然结束。
+        assert.is_true(coroutine.resume(loop))
+        assert.are.equal("dead", coroutine.status(loop))
+    end)
+
+    it("Node:close 自身抛异常时释放状态与锁、唤醒等待者并允许再次人工关服", function()
+        start()
+        local should_throw = true
+        local original_call = package.loaded["rpc"].call_no_timeout
+        package.loaded["rpc"].call_no_timeout = function(address, command, ...)
+            if command == "close" and address == 14 and should_throw then
+                coroutine.yield()
+                error("rpc exploded", 0)
+            end
+            return original_call(address, command, ...)
+        end
+
+        -- 1. 并发 close 等待者在抛异常时不被永久挂死，且节点转 failed 态。
+        local waiter_res
+        local a_ok, a_err
+        local a = coroutine.create(function()
+            a_ok, a_err = pcall(instance.close, instance)
+        end)
+        local b = coroutine.create(function()
+            waiter_res = instance:close()
+        end)
+        assert.is_true(coroutine.resume(a))
+        assert.is_true(coroutine.resume(b))
+        assert.are.equal("closing", instance.state)
+        assert.is_nil(waiter_res)
+        assert.is_true(coroutine.resume(a))
+        assert.is_false(a_ok)
+        assert.matches("rpc exploded", tostring(a_err))
+        assert.is_false(waiter_res)
+        assert.are.equal("failed", instance.state)
+        assert.is_nil(instance.close_attempt)
+
+        -- 2. shutdown 路径遇到 close 抛异常时同样复位 shutdown_started，不强退且允许人工再次关服成功。
+        package.loaded["rpc"].call_no_timeout = function(address, command, ...)
+            if command == "close" and address == 14 and should_throw then
+                error("shutdown exploded", 0)
+            end
+            return original_call(address, command, ...)
+        end
+        dispatch(1, 9, "shutdown")
+        assert.is_true(instance.shutdown_started)
+        assert.are.equal(2, #forks)
+        forks[2]()
+        assert.same({}, exits)
+        assert.are.equal("failed", instance.state)
+        assert.is_false(instance.shutdown_started)
+        assert.is_nil(instance.close_attempt)
+        assert.matches("优雅关服异常.*shutdown exploded", logs[#logs])
+
+        should_throw = false
+        dispatch(1, 9, "shutdown")
+        assert.are.equal(3, #forks)
+        forks[3]()
+        assert.are.equal("closed", instance.state)
+        assert.same({ 0 }, exits)
+        for _, service in ipairs(instance.services) do
+            assert.is_true(service.closed)
+        end
     end)
 
     it("关服在 fork 前防重入并按清理结果退出", function()
@@ -356,7 +491,7 @@ describe("node", function()
         assert.is_true(second)
     end)
 
-    it("按请求文件热修并回显请求编号，收到关服文件后结束轮询", function()
+    it("按请求文件热修并回显请求编号，关服完成后结束轮询", function()
         start()
         files["/ctrl/skynet-hotfix"] = "token-1\nsrc/service/a.lua\n../skynet_base/src/lualib/b.lua\n"
         local loop = coroutine.create(forks[1])
@@ -368,8 +503,11 @@ describe("node", function()
             files["/ctrl/skynet-hotfix-result"])
         files["/ctrl/skynet-stop"] = ""
         assert.is_true(coroutine.resume(loop))
-        assert.are.equal("dead", coroutine.status(loop))
         assert.is_true(instance.shutdown_started)
+        forks[2]()
+        assert.are.equal("closed", instance.state)
+        assert.is_true(coroutine.resume(loop))
+        assert.are.equal("dead", coroutine.status(loop))
     end)
 
     it("缺少文件列表的请求直接返回拒绝，不触发热修", function()

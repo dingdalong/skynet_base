@@ -11,13 +11,41 @@ local Metrics = require("helper.metrics")
 local DEFAULT_METRICS_TIMEOUT_TICKS = 150
 local DEFAULT_LOG_LEVEL_TIMEOUT_TICKS = 150
 
+local NODE_CLOSE_GUARD_MT = {
+    __close = function(guard)
+        if not guard.finished then
+            local node_inst = guard.node
+            node_inst.state = "failed"
+            guard.attempt.succeeded = false
+            if node_inst.close_attempt == guard.attempt then
+                node_inst.close_attempt = nil
+            end
+            for _, waiter in ipairs(guard.attempt.waiters) do
+                skynet.wakeup(waiter)
+            end
+        end
+    end,
+}
+
+local NODE_SHUTDOWN_GUARD_MT = {
+    __close = function(guard)
+        if not guard.exiting then
+            guard.node.shutdown_started = false
+        end
+    end,
+}
+
+---@class base.NodeCloseAttempt
+---@field waiters thread[]
+---@field succeeded boolean
+
 ---@class base.Node
 ---@field new fun(self: base.Node): base.Node
 ---@field services {name: string, address: integer, ready: boolean?, closed: boolean?}[]
 ---@field hotfix_watch helper.HotfixWatch?
 ---@field control_dir string
 ---@field state "running"|"closing"|"closed"|"failed"
----@field close_waiters thread[]?
+---@field close_attempt base.NodeCloseAttempt?
 ---@field shutdown_started boolean
 ---@field _runtime base.Service?
 local Node = class()
@@ -33,7 +61,7 @@ function Node:ctor()
     self.hotfix_watch = nil
     self.control_dir = "/tmp"
     self.state = "running"
-    self.close_waiters = nil
+    self.close_attempt = nil
     self.shutdown_started = false
     self._runtime = nil
 end
@@ -101,13 +129,17 @@ function Node:init(start_services)
     self.hotfix_watch = HotfixWatch:new(self)
     assert(io.open(self.control_dir .. "/skynet-ready", "w")):close()
     skynet.fork(function()
-        while self.state == "running" and not self.shutdown_started do
-            if os.remove(self.control_dir .. "/skynet-stop") then
+        while self.state ~= "closed" do
+            if
+                (self.state == "running" or self.state == "failed")
+                and not self.shutdown_started
+                and os.remove(self.control_dir .. "/skynet-stop")
+            then
                 self:shutdown({})
-                return
+            elseif self.state == "running" then
+                local ok, err = xpcall(function() self:answer_hotfix_request() end, debug.traceback)
+                if not ok then log.failure(SERVICE_NAME, "answer_hotfix_request", err) end
             end
-            local ok, err = xpcall(function() self:answer_hotfix_request() end, debug.traceback)
-            if not ok then log.failure(SERVICE_NAME, "answer_hotfix_request", err) end
             skynet.sleep(20)
         end
     end)
@@ -290,43 +322,70 @@ function Node:set_log_level(context, level)
     }
 end
 
+---@param opts { force_all: boolean? }?
 ---@return boolean
-function Node:close()
-    if self.state == "closed" or self.state == "failed" then
-        return self.state == "closed"
+function Node:close(opts)
+    if self.state == "closed" then
+        return true
     end
     if self.state == "closing" then
+        local attempt = assert(self.close_attempt)
         local co = coroutine.running()
-        self.close_waiters[#self.close_waiters + 1] = co
+        attempt.waiters[#attempt.waiters + 1] = co
         skynet.wait(co)
-        return self.state == "closed"
+        return attempt.succeeded
     end
+    local force_all = type(opts) == "table" and opts.force_all == true
     self.state = "closing"
-    self.close_waiters = {}
+    local attempt = { waiters = {}, succeeded = false }
+    self.close_attempt = attempt
+    local close_guard <close> = setmetatable({
+        node = self,
+        attempt = attempt,
+        finished = false,
+    }, NODE_CLOSE_GUARD_MT)
+    local _ = close_guard
+    os.remove(self.control_dir .. "/skynet-ready")
     local succeeded = true
+    local failed_service = nil
     local started = skynet.now()
     if self.hotfix_watch then
         self.hotfix_watch:close()
     end
     for index = #self.services, 1, -1 do
         local service = self.services[index]
-        local code, closed = rpc.call_no_timeout(service.address, "close")
-        service.closed = code == base_error.succ and closed == true
         if not service.closed then
-            succeeded = false
-            log.failure(SERVICE_NAME, "close", string.format(
-                "name=%s address=%s code=%s elapsed_ticks=%s",
-                service.name, skynet.address(service.address), code, skynet.now() - started
-            ))
+            local code, closed = rpc.call_no_timeout(service.address, "close")
+            service.closed = code == base_error.succ and closed == true
+            if not service.closed then
+                succeeded = false
+                failed_service = service.name
+                log.failure(SERVICE_NAME, "close", string.format(
+                    "name=%s address=%s code=%s elapsed_ticks=%s",
+                    service.name, skynet.address(service.address), code, skynet.now() - started
+                ))
+                if not force_all then
+                    break
+                end
+            end
         end
     end
     self.state = succeeded and "closed" or "failed"
-    local waiters = self.close_waiters
-    self.close_waiters = nil
-    for _, waiter in ipairs(waiters) do
+    attempt.succeeded = succeeded
+    self.close_attempt = nil
+    close_guard.finished = true
+    for _, waiter in ipairs(attempt.waiters) do
         skynet.wakeup(waiter)
     end
-    log.info(SERVICE_NAME, "close", "清理完成 succeeded=%s elapsed_ticks=%s", succeeded, skynet.now() - started)
+    if succeeded then
+        log.info(SERVICE_NAME, "close", "清理完成 succeeded=true elapsed_ticks=%s", skynet.now() - started)
+    else
+        log.failure(SERVICE_NAME, "close", string.format(
+            "清理未完成 failed_service=%s elapsed_ticks=%s",
+            tostring(failed_service or "unknown"),
+            skynet.now() - started
+        ))
+    end
     return succeeded
 end
 
@@ -338,10 +397,27 @@ function Node:shutdown(_)
     end
     self.shutdown_started = true
     skynet.fork(function()
-        local succeeded = self:close()
+        local shutdown_guard <close> = setmetatable({
+            node = self,
+            exiting = false,
+        }, NODE_SHUTDOWN_GUARD_MT)
+        local ok_close, res = xpcall(self.close, debug.traceback, self)
+        local succeeded = ok_close and res == true
+        if not succeeded then
+            self.shutdown_started = false
+            log.failure(
+                SERVICE_NAME,
+                "shutdown",
+                ok_close
+                    and "优雅关服失败，保留当前服务与未关闭依赖待人工排查后重试或强杀"
+                    or ("优雅关服异常，保留当前服务与未关闭依赖待人工排查后重试或强杀 err=" .. tostring(res))
+            )
+            return
+        end
+        shutdown_guard.exiting = true
         -- 节点拥有整个进程；业务资源回收后直接退出，避免 ABORT 并发销毁 VM 和 C 模块。
         skynet.sleep(1)
-        os.exit(succeeded and 0 or 1)
+        os.exit(0)
     end)
     return true
 end
@@ -364,7 +440,7 @@ function node.init(start_services)
         end, debug.traceback)
         if not ok then
             log.failure(SERVICE_NAME, "init", err)
-            pcall(instance.close, instance)
+            pcall(instance.close, instance, { force_all = true })
             skynet.sleep(1)
             os.exit(1)
         end

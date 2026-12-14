@@ -84,9 +84,17 @@ describe("service", function()
         runtime:invoke({ source = 9 }, "close")
         assert.are.equal(1, instance.closes)
     end)
-    it("并发关闭等待在途命令退出并唤醒全部等待者", function()
+    it("并发关闭先等待在途命令完成再调用 instance.close，并唤醒全部等待者", function()
+        local events = {}
         instance.echo = function()
-            coroutine.yield(); error("late failure")
+            events[#events + 1] = "echo_start"
+            coroutine.yield()
+            events[#events + 1] = "echo_end"
+            error("late failure")
+        end
+        instance.close = function(self)
+            events[#events + 1] = "close"
+            self.closes = (self.closes or 0) + 1
         end
         runtime:invoke({ source = 9 }, "init", {})
         local handler = coroutine.create(function() runtime:dispatch(0, 8, "echo") end)
@@ -99,6 +107,8 @@ describe("service", function()
         assert.is_true(coroutine.resume(b))
         assert.is_nil(first)
         assert.is_nil(second)
+        -- 在途命令尚未结束，绝不能提前调用 instance:close() 断开连接。
+        assert.are.equal(0, instance.closes or 0)
         assert.are.equal(base_error.invalid_command, runtime:invoke({ source = 8 }, "echo"))
         assert.are.equal("closing", select(2, runtime:invoke({}, "status")))
         assert.is_true(coroutine.resume(handler))
@@ -106,12 +116,17 @@ describe("service", function()
         assert.are.equal(base_error.succ, first)
         assert.are.equal(first, second)
         assert.are.equal(1, instance.closes)
+        assert.same({ "echo_start", "echo_end", "close" }, events)
     end)
-    it("关闭失败被所有等待者观察，且不重复执行清理", function()
+    it("关闭失败被当次等待者观察，允许所有者重试直至成功且成功后不再重复执行", function()
+        local should_fail = true
         instance.close = function(self)
             self.closes = (self.closes or 0) + 1
-            coroutine.yield()
-            error("close failed")
+            if should_fail then
+                coroutine.yield()
+                error("close failed")
+            end
+            return true
         end
         runtime:invoke({ source = 9 }, "init", {})
         local first, second
@@ -125,6 +140,20 @@ describe("service", function()
         assert.are.equal("failed", runtime.state)
         assert.are.equal(1, instance.closes)
         assert.matches("^%[test%] close 失败 error=.*close failed", logs[2])
+        -- failed 态继续拒绝普通业务命令。
+        assert.are.equal(base_error.invalid_command, runtime:invoke({ source = 8 }, "echo"))
+        -- 故障恢复后，所有者再次调用 close 允许重新执行清理并进入永久 closed 态。
+        should_fail = false
+        local retry_code, retry_ok = runtime:invoke({ source = 9 }, "close")
+        assert.are.equal(base_error.succ, retry_code)
+        assert.is_true(retry_ok)
+        assert.are.equal("closed", runtime.state)
+        assert.are.equal(2, instance.closes)
+        -- 成功后再次调用 close 直接返回成功，不再重复执行 instance:close()。
+        local repeat_code, repeat_ok = runtime:invoke({ source = 9 }, "close")
+        assert.are.equal(base_error.succ, repeat_code)
+        assert.is_true(repeat_ok)
+        assert.are.equal(2, instance.closes)
     end)
     it("关闭中初始化完成也不能恢复 ready", function()
         instance.init = function() coroutine.yield() end

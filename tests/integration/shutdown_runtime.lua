@@ -40,8 +40,12 @@ else
     node.init(function(instance)
         local modes = mode == "in_flight" and { "normal" } or { "normal", mode }
         for index, value in ipairs(modes) do
-            instance:launch("shutdown_worker", 1, { mode = value, observer = skynet.self() },
-                string.format(".shutdown_worker_%d", index))
+            instance:launch("shutdown_worker", 1, {
+                mode = value,
+                observer = skynet.self(),
+                control_dir = runtime.shutdown_control_dir,
+                dependency = index == 2 and ".shutdown_worker_1" or nil,
+            }, string.format(".shutdown_worker_%d", index))
         end
         if mode == "in_flight" then
             local worker = skynet.localname(".shutdown_worker_1")
@@ -65,16 +69,14 @@ else
             end)
         end
         skynet.fork(function()
-            if mode == "file_stop" or mode == "closing_wait" then
+            if mode == "file_stop" or mode == "closing_wait" or mode == "failure" or mode == "failure_recover" then
                 io.stderr:write("SHUTDOWN_FIXTURE_READY\n")
                 io.stderr:flush()
                 return
             end
-            local expected_ok = mode ~= "failure"
-            assert(instance:close() == expected_ok)
+            assert(instance:close() == true)
             for _, service in ipairs(instance.services) do
-                local failed = mode == "failure" and service.name == ".shutdown_worker_2"
-                assert(service.closed == (not failed), service.name)
+                assert(service.closed == true, service.name)
             end
             if mode == "in_flight" then
                 assert(work_completed, "关闭必须等待在途请求完成")

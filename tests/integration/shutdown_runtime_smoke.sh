@@ -53,7 +53,7 @@ wait_for_file() {
     exit 1
 }
 
-for mode in normal in_flight failure close_slow slow_close startup_slow file_stop startup_wait closing_wait; do
+for mode in normal in_flight failure failure_recover close_slow slow_close startup_slow file_stop startup_wait closing_wait; do
     runtime_log="$temp_dir/$mode.log"
     control_dir="$temp_dir/ctrl-$mode"
     mkdir -p "$control_dir"
@@ -76,6 +76,38 @@ for mode in normal in_flight failure close_slow slow_close startup_slow file_sto
             touch "$control_dir/skynet-stop"
             expected=0
             ;;
+        failure)
+            wait_for_marker SHUTDOWN_FIXTURE_READY
+            wait_for_file "$control_dir/skynet-ready"
+            touch "$control_dir/skynet-stop"
+            wait_for_marker '优雅关服失败'
+            if [ -f "$control_dir/skynet-ready" ]; then
+                printf 'shutdown mode=%s 关服开始后未删除 skynet-ready\n' "$mode" >&2
+                exit 1
+            fi
+            ./deploy/console.sh status "$port" >"$temp_dir/failure-status.log"
+            grep -q '.shutdown_worker_1 .* ready' "$temp_dir/failure-status.log"
+            grep -q '.shutdown_worker_2 .* failed' "$temp_dir/failure-status.log"
+            kill -KILL "$runtime_pid"
+            expected=137
+            ;;
+        failure_recover)
+            wait_for_marker SHUTDOWN_FIXTURE_READY
+            wait_for_file "$control_dir/skynet-ready"
+            touch "$control_dir/skynet-stop"
+            wait_for_marker '优雅关服失败'
+            if [ -f "$control_dir/skynet-ready" ]; then
+                printf 'shutdown mode=%s 关服开始后未删除 skynet-ready\n' "$mode" >&2
+                exit 1
+            fi
+            ./deploy/console.sh status "$port" >"$temp_dir/recover-status.log"
+            grep -q '.shutdown_worker_1 .* ready' "$temp_dir/recover-status.log"
+            grep -q '.shutdown_worker_2 .* failed' "$temp_dir/recover-status.log"
+            touch "$control_dir/allow-recover"
+            touch "$control_dir/skynet-stop"
+            wait_for_marker 'SHUTDOWN_FIXTURE_CLOSE_RECOVERED attempt=2'
+            expected=0
+            ;;
         startup_wait)
             wait_for_marker SHUTDOWN_FIXTURE_INIT_WAITING
             ./deploy/console.sh status "$port" >"$temp_dir/status.log"
@@ -95,7 +127,6 @@ for mode in normal in_flight failure close_slow slow_close startup_slow file_sto
             ;;
         *)
             wait_for_marker "SHUTDOWN_FIXTURE_FINISHED $mode"
-            if [ "$mode" = failure ]; then expected=1; fi
             ;;
     esac
     attempt=0
