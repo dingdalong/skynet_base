@@ -143,9 +143,12 @@ function Redis:_keepalive()
     end
     if self.is_cluster then
         if type(db.connections) == "table" then
-            for _, conn in pairs(db.connections) do
+            for node_name, conn in pairs(db.connections) do
                 if type(conn.ping) == "function" then
-                    pcall(conn.ping, conn)
+                    local ok, err = pcall(conn.ping, conn)
+                    if not ok then
+                        log.warn("redis", "keepalive", "Redis 集群节点心跳保活失败 node=%s err=%s", tostring(node_name), tostring(err))
+                    end
                 end
             end
         end
@@ -320,14 +323,22 @@ end
 ---@return integer
 function Redis:del(_, key, ...)
     local extra = select("#", ...)
+    local db = self:_client()
     if extra == 0 then
-        return self:_client():del(self:_k(key))
+        return db:del(self:_k(key))
+    end
+    if self.is_cluster then
+        local removed = tonumber(db:del(self:_k(key))) or 0
+        for i = 1, extra do
+            removed = removed + (tonumber(db:del(self:_k((select(i, ...))))) or 0)
+        end
+        return removed
     end
     local keys = { self:_k(key) }
     for i = 1, extra do
         keys[i + 1] = self:_k((select(i, ...)))
     end
-    return self:_client():del(table.unpack(keys))
+    return db:del(table.unpack(keys))
 end
 
 ---@param _ base.CommandContext
@@ -415,7 +426,7 @@ function Redis:mget(_, keys)
     return db:mget(table.unpack(prefixed))
 end
 
----批量设置带过期时间的键值对（单机走 `pipeline`，集群按哈希槽分组分别 `pipeline`）。
+---批量设置带过期时间的键值对（单机走 `pipeline`，集群经集群客户端按键路由以复用 `MOVED`/`ASK` 重定向）。
 ---@param _ base.CommandContext
 ---@param kvs table<string, any>
 ---@param ttl_sec integer
@@ -427,32 +438,15 @@ function Redis:msetex(_, kvs, ttl_sec)
         return true
     end
     local db = self:_client()
-    local ttl_str = tostring(ttl_sec)
-    if self.is_cluster and type(db.keyslot) == "function" and type(db.get_connection_by_slot) == "function" then
-        local by_conn = {}
-        local conns = {}
+    if self.is_cluster then
         for key, value in pairs(kvs) do
-            local full_key = self:_k(key)
-            local slot = db:keyslot(full_key)
-            local conn = db:get_connection_by_slot(slot)
-            local id = tostring(conn)
-            if not by_conn[id] then
-                by_conn[id] = {}
-                conns[id] = conn
-            end
-            local ops = by_conn[id]
-            ops[#ops + 1] = { "setex", full_key, ttl_str, tostring(value) }
-        end
-        for id, ops in pairs(by_conn) do
-            local resp = {}
-            conns[id]:pipeline(ops, resp)
-            for i = 1, #resp do
-                assert(resp[i].ok ~= false, "msetex cluster pipeline 失败")
-            end
+            assert(value ~= nil, "msetex value 不能为空")
+            db:setex(self:_k(key), ttl_sec, tostring(value))
         end
         return true
     end
 
+    local ttl_str = tostring(ttl_sec)
     local ops = {}
     for key, value in pairs(kvs) do
         ops[#ops + 1] = { "setex", self:_k(key), ttl_str, tostring(value) }

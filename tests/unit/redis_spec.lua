@@ -332,11 +332,27 @@ describe("redis.base 与 helper.redis_lock", function()
         assert.is_true(fake.is_disconnected())
     end)
 
-    it("redis.base 支持 Cluster 模式初始化、按槽分组 msetex 与关闭清理", function()
+    it("redis.base 支持 Cluster 模式初始化、按键路由 msetex/跨槽 del 与关闭清理（B-05）", function()
         local conn_a = make_fake_redis()
         local conn_b = make_fake_redis()
         local closed_cluster = false
         local startup_seen
+        local direct_pipeline_calls = 0
+
+        local orig_pipe_a = conn_a.db.pipeline
+        conn_a.db.pipeline = function(...)
+            direct_pipeline_calls = direct_pipeline_calls + 1
+            return orig_pipe_a(...)
+        end
+        local orig_pipe_b = conn_b.db.pipeline
+        conn_b.db.pipeline = function(...)
+            direct_pipeline_calls = direct_pipeline_calls + 1
+            return orig_pipe_b(...)
+        end
+
+        local function pick_conn(k)
+            return k:find("a", 1, true) and conn_a.db or conn_b.db
+        end
 
         local cluster_client = {
             slots = { [1] = { host = "10.0.0.1", port = 6379 }, [2] = { host = "10.0.0.2", port = 6379 } },
@@ -352,8 +368,19 @@ describe("redis.base 与 helper.redis_lock", function()
             get_connection_by_slot = function(_, slot)
                 return slot == 1 and conn_a.db or conn_b.db
             end,
+            setex = function(_, k, ttl, v)
+                return pick_conn(k):setex(k, ttl, v)
+            end,
             get = function(_, k)
-                return conn_a.kv[k] or conn_b.kv[k]
+                return pick_conn(k):get(k)
+            end,
+            del = function(_, ...)
+                -- 模拟 Redis Cluster 拒绝跨槽多键 DEL
+                if select("#", ...) > 1 then
+                    error("CROSSSLOT Keys in request don't hash to the same slot")
+                end
+                local k = ...
+                return pick_conn(k):del(k)
             end,
             close_all_connection = function()
                 closed_cluster = true
@@ -389,8 +416,15 @@ describe("redis.base 与 helper.redis_lock", function()
             { host = "10.0.0.2", port = 6379 },
         }, startup_seen)
 
+        -- 集群 msetex 经集群客户端按键路由（不绕过驱动直调裸 conn:pipeline），保留 MOVED/ASK 重定向能力
         assert.is_true(svc:msetex({}, { alpha = "1", beta = "2", zzz = "3" }, 60))
+        assert.are.equal(0, direct_pipeline_calls)
         assert.same({ "1", "3" }, svc:mget({}, { "alpha", "zzz" }))
+
+        -- 集群多键 del 按键路由不触发 CROSSSLOT，返回实际删除总数
+        assert.are.equal(2, svc:del({}, "alpha", "zzz", "missing_key"))
+        assert.same({ nil, "2", nil }, svc:mget({}, { "alpha", "beta", "zzz" }))
+
         assert.is_true(svc:close())
         assert.is_true(closed_cluster)
     end)
