@@ -18,11 +18,19 @@ local remote = setmetatable({}, { __index = skynet })
 local exposed = cluster_config.exposed or {}
 
 local function authorize(address, message, size)
-    local command = skynet.unpack(message, size)
-    for name, rule in pairs(exposed) do
-        local commands = rule.commands
-        if address == skynet.localname(name) and commands and commands[command] then
-            return
+    local ok, command = pcall(skynet.unpack, message, size)
+    if not ok then
+        if message ~= nil then
+            pcall(skynet.trash, message, size)
+        end
+        error(command, 0)
+    end
+    if command ~= nil then
+        for name, rule in pairs(exposed) do
+            local commands = rule.commands
+            if address == skynet.localname(name) and commands and commands[command] then
+                return
+            end
         end
     end
     skynet.trash(message, size)

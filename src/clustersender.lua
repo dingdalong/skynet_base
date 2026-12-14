@@ -14,35 +14,43 @@ end
 -- K8s Service 短暂 0-endpoint 时 conntrack 可能缓存未 DNAT 条目，Linux 默认 SYN 重试 127s；限制集群建连超时，及时换源端口重试。
 local CONNECT_TIMEOUT_TICKS = 300
 local pending_connect = {}
+local connect_guard_mt = {
+    __close = function(guard)
+        guard.token.done = true
+        if pending_connect[guard.co] == guard.token then
+            pending_connect[guard.co] = nil
+        end
+    end,
+}
 local orig_driver_connect = driver.connect
 local orig_open = socket.open
 driver.connect = function(addr, port)
     local id = orig_driver_connect(addr, port)
-    local co = coroutine.running()
-    local token = { done = false, timed_out = false }
-    pending_connect[co] = token
-    skynet.timeout(CONNECT_TIMEOUT_TICKS, function()
-        if not token.done then
-            token.done = true
-            token.timed_out = true
-            driver.shutdown(id)
-        end
-    end)
+    local token = pending_connect[coroutine.running()]
+    if token and type(id) == "number" and id >= 0 then
+        skynet.timeout(CONNECT_TIMEOUT_TICKS, function()
+            if not token.done then
+                token.done = true
+                token.timed_out = true
+                driver.shutdown(id)
+            end
+        end)
+    end
     return id
 end
 socket.open = function(addr, port)
     local co = coroutine.running()
-    local ok, id, err = pcall(orig_open, addr, port)
-    local token = pending_connect[co]
-    if token then
-        token.done = true
-        pending_connect[co] = nil
-        if ok and not id and token.timed_out then
-            return nil, "connect timeout"
+    local token = { done = false, timed_out = false }
+    local guard <close> = setmetatable({ co = co, token = token }, connect_guard_mt)
+    local _ = guard
+    pending_connect[co] = token
+    local id, err = orig_open(addr, port)
+    token.done = true
+    if token.timed_out then
+        if id then
+            pcall(socket.close, id)
         end
-    end
-    if not ok then
-        error(id, 0)
+        return nil, "connect timeout"
     end
     return id, err
 end

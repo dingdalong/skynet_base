@@ -22,16 +22,19 @@ describe("cluster 大小包同优先级保序包装器", function()
         local lwrite_fn = function() end
         local events = {}
         local timers = {}
+        local open_mode = "ok"
         local fake_driver = {
             connect = function(addr, port)
                 events[#events + 1] = "driver.connect:" .. addr .. ":" .. tostring(port)
+                if open_mode == "connect_neg1" then
+                    return -1
+                end
                 return 42
             end,
             shutdown = function(id)
                 events[#events + 1] = "driver.shutdown:" .. tostring(id)
             end,
         }
-        local open_mode = "ok"
         local fake_socket = {
             write = write_fn,
             lwrite = lwrite_fn,
@@ -44,9 +47,19 @@ describe("cluster 大小包同优先级保序包装器", function()
             end,
             open = function(addr, port)
                 local id = fake_driver.connect(addr, port)
+                if open_mode == "connect_neg1" then
+                    return nil, "reserve failed"
+                end
                 if open_mode == "timeout" then
                     timers[#timers]()
                     return nil, true
+                end
+                if open_mode == "timeout_race_connected" then
+                    timers[#timers]()
+                    return id, nil
+                end
+                if open_mode == "error" then
+                    error("socket is not closed")
                 end
                 return id, nil
             end,
@@ -97,6 +110,45 @@ describe("cluster 大小包同优先级保序包装器", function()
         assert.is_nil(id2)
         assert.are.equal("connect timeout", err2)
         assert.same({ "driver.connect:127.0.0.1:18081", "driver.shutdown:42" }, events)
+
+        -- 建连超时与 CONNECT 竞争：定时器已先触发 shutdown，但 orig_open 仍返回 fd 时，必须关闭该 fd 并返回超时（B-13）
+        events = {}
+        timers = {}
+        open_mode = "timeout_race_connected"
+        local id3, err3 = fake_socket.open("127.0.0.1", 18081)
+        assert.is_nil(id3)
+        assert.are.equal("connect timeout", err3)
+        assert.same({
+            "driver.connect:127.0.0.1:18081",
+            "driver.shutdown:42",
+            "socket.shutdown:42",
+            "socket.close:42",
+        }, events)
+
+        -- orig_open 抛错时，必须清理建连令牌，后续过期定时器不得误杀 fd（B-13）
+        events = {}
+        timers = {}
+        open_mode = "error"
+        assert.error_matches(function()
+            fake_socket.open("127.0.0.1", 18081)
+        end, "socket is not closed")
+        assert.are.equal(1, #timers)
+        timers[1]()
+        assert.same({ "driver.connect:127.0.0.1:18081" }, events)
+
+        -- driver.connect 在 socket.open 外直接调用或返回 -1 时，不挂载悬空超时定时器（B-13）
+        events = {}
+        timers = {}
+        assert.are.equal(42, fake_driver.connect("127.0.0.1", 18081))
+        assert.are.equal(0, #timers)
+
+        events = {}
+        timers = {}
+        open_mode = "connect_neg1"
+        local id4, err4 = fake_socket.open("127.0.0.1", 18081)
+        assert.is_nil(id4)
+        assert.are.equal("reserve failed", err4)
+        assert.are.equal(0, #timers)
     end)
 
     it("clusteragent 统一 socket.lwrite 并保留跨节点白名单拦截", function()
@@ -106,24 +158,40 @@ describe("cluster 大小包同优先级保序包装器", function()
             _G.__cluster_agent_test = {
                 same = socket.lwrite == socket.write,
                 rawcall = skynet.rawcall,
+                rawsend = skynet.rawsend,
+                tracecall = skynet.tracecall,
             }
         ]])
         local write_fn = function() end
         local lwrite_fn = function() end
         local fake_socket = { write = write_fn, lwrite = lwrite_fn }
-        local called, trashed = 0, 0
+        local called, sent, traced, trashed = 0, 0, 0, 0
+        local last_trashed = nil
         local scope = Scope.new({
             ["skynet.socket"] = fake_socket,
             skynet = {
                 localname = function(name) return name == ".app_endpoint" and 55 or nil end,
-                unpack = function(msg) return msg end,
-                trash = function() trashed = trashed + 1 end,
+                unpack = function(msg)
+                    if msg == "CORRUPT_PAYLOAD" then
+                        error("Invalid serialize stream")
+                    end
+                    return msg
+                end,
+                trash = function(msg, sz)
+                    trashed = trashed + 1
+                    last_trashed = { msg = msg, sz = sz }
+                end,
                 rawcall = function()
                     called = called + 1
                     return "ok"
                 end,
-                rawsend = function() end,
-                tracecall = function() end,
+                rawsend = function()
+                    sent = sent + 1
+                end,
+                tracecall = function()
+                    traced = traced + 1
+                    return "traced"
+                end,
             },
             ["etc.cfg"] = {
                 runtime = { skynet_root = root .. "/" },
@@ -152,6 +220,28 @@ describe("cluster 大小包同优先级保序包装器", function()
             _G.__cluster_agent_test.rawcall(55, "lua", "disconnect", 10)
         end)
         assert.are.equal(1, trashed)
+
+        -- 解包抛异常时也必须释放消息缓冲，不得泄漏 C 内存（B-13）
+        assert.error_matches(function()
+            _G.__cluster_agent_test.rawcall(55, "lua", "CORRUPT_PAYLOAD", 19)
+        end, "Invalid serialize stream")
+        assert.are.equal(2, trashed)
+        assert.same({ msg = "CORRUPT_PAYLOAD", sz = 19 }, last_trashed)
+        assert.are.equal(1, called)
+
+        assert.error_matches(function()
+            _G.__cluster_agent_test.rawsend(55, "lua", "CORRUPT_PAYLOAD", 23)
+        end, "Invalid serialize stream")
+        assert.are.equal(3, trashed)
+        assert.same({ msg = "CORRUPT_PAYLOAD", sz = 23 }, last_trashed)
+        assert.are.equal(0, sent)
+
+        assert.error_matches(function()
+            _G.__cluster_agent_test.tracecall("tag-1", 55, "lua", "CORRUPT_PAYLOAD", 29)
+        end, "Invalid serialize stream")
+        assert.are.equal(4, trashed)
+        assert.same({ msg = "CORRUPT_PAYLOAD", sz = 29 }, last_trashed)
+        assert.are.equal(0, traced)
     end)
 
     it("clusteragent 在 auth=none 时直通原生 skynet（零拆包开销）并拒绝缺失 auth 或混配 exposed", function()
