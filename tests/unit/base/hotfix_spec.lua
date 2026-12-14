@@ -91,6 +91,28 @@ describe("hotfix", function()
         luassert.are.equal("new-call:value", object_class("value"))
     end)
 
+    it("连续两轮热修后工厂新建实例仍绑定稳定类表而非上轮失效类表（B-08）", function()
+        local module = load_fixture("stateful_fixture")
+        local object_class = module.Object
+        local first = module.new("first")
+        luassert.are.equal(object_class, getmetatable(first))
+
+        use_fixture_version("v2")
+        luassert.is_true(hotfix.reload({ "stateful_fixture" }))
+        local second = module.new("second")
+        luassert.are.equal(object_class, getmetatable(second))
+        luassert.are.equal("new", second:get_value())
+
+        use_fixture_version("v3")
+        luassert.is_true(hotfix.reload({ "stateful_fixture" }))
+        luassert.are.equal("v3", first:get_value())
+        luassert.are.equal("v3", second:get_value())
+
+        local third = module.new("third")
+        luassert.are.equal(object_class, getmetatable(third))
+        luassert.are.equal("v3", third:get_value())
+    end)
+
     it("连续热修后存量和新建实例都使用稳定类表", function()
         local module = load_fixture("class_fixture")
         local first = module:new("first")

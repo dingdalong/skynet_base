@@ -9,6 +9,7 @@ local skynet_debug = require("skynet.debug")
 ---@class base.hotfix.PlanState
 ---@field patches base.hotfix.Patch[]
 ---@field visited table<table, table<table, boolean>>
+---@field table_map table<table, table>
 
 local hotfix = {}
 
@@ -54,6 +55,9 @@ local function collect_table_patches(state, old_table, new_table, path)
         state.visited[old_table] = by_new_table
     end
     by_new_table[new_table] = true
+    if state.table_map[new_table] == nil then
+        state.table_map[new_table] = old_table
+    end
 
     -- 热修只修改兼容的 Bug 实现，任何导出结构变化都要求重启。
     for key, old_value in pairs(old_table) do
@@ -103,7 +107,8 @@ local function collect_table_patches(state, old_table, new_table, path)
 end
 
 ---@param module_name string
----@return table
+---@return table candidate
+---@return string source
 local function load_candidate(module_name)
     local file_path, search_error = package.searchpath(module_name, package.path)
     if not file_path then
@@ -122,7 +127,40 @@ local function load_candidate(module_name)
     if type(candidate) ~= "table" then
         error(string.format("热更新模块 %s 必须返回 table", module_name), 0)
     end
-    return candidate
+    local info = debug.getinfo(chunk, "S")
+    return candidate, (info and info.source) or ("@" .. file_path)
+end
+
+---@param fn function
+---@param table_map table<table, table>
+---@param candidate_sources table<string, boolean>
+---@param visited_fns table<function, boolean>
+local function rebind_candidate_upvalues(fn, table_map, candidate_sources, visited_fns)
+    if visited_fns[fn] then
+        return
+    end
+    local info = debug.getinfo(fn, "S")
+    if not info or info.what ~= "Lua" or not candidate_sources[info.source] then
+        return
+    end
+    visited_fns[fn] = true
+
+    local index = 1
+    while true do
+        local name, value = debug.getupvalue(fn, index)
+        if not name then
+            break
+        end
+        if type(value) == "table" then
+            local mapped = table_map[value]
+            if mapped ~= nil then
+                debug.setupvalue(fn, index, mapped)
+            end
+        elseif type(value) == "function" then
+            rebind_candidate_upvalues(value, table_map, candidate_sources, visited_fns)
+        end
+        index = index + 1
+    end
 end
 
 local function clear_code_cache()
@@ -192,13 +230,18 @@ function hotfix.reload(module_names, options)
 
         ---@type table<string, table>
         local candidates = {}
+        ---@type table<string, boolean>
+        local candidate_sources = {}
         for _, module_name in ipairs(ordered_names) do
-            candidates[module_name] = load_candidate(module_name)
+            local candidate, source = load_candidate(module_name)
+            candidates[module_name] = candidate
+            candidate_sources[source] = true
         end
 
         local state = {
             patches = {},
             visited = {},
+            table_map = {},
         }
         for _, module_name in ipairs(ordered_names) do
             local old_module = package.loaded[module_name]
@@ -208,8 +251,10 @@ function hotfix.reload(module_names, options)
             collect_table_patches(state, old_module, candidates[module_name], module_name)
         end
 
-        -- 全部候选校验完成后再写回，避免跨模块出现部分更新。
+        -- 全部候选校验完成后再回绑候选闭包捕获的新类表/模块表引用并写回，避免连续热修后新实例持有上轮失效类表。
+        local visited_fns = {}
         for _, patch in ipairs(state.patches) do
+            rebind_candidate_upvalues(patch.value, state.table_map, candidate_sources, visited_fns)
             rawset(patch.table, patch.key, patch.value)
         end
     end, debug.traceback)
