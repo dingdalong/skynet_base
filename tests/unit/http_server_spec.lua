@@ -632,4 +632,40 @@ describe("helper.http_server", function()
         assert.has_error(function() HttpServer:new({ port = 8080, router = router, read_timeout_sec = math.huge }) end)
         assert.has_error(function() HttpServer:new({ port = 8080, router = router, read_timeout_sec = 0 / 0 }) end)
     end)
+
+    it("读请求抛异常时通过 <close> 清理 reading 标志，超时任务不会误关复用的 FD（B-12）", function()
+        local state, deps = make_runtime_mocks()
+        local router = HttpRouter:new()
+        router:get("/healthz", function()
+            return 200, "ok"
+        end)
+        deps.httpd.read_request = function()
+            error("malformed_read_crash", 0)
+        end
+
+        local server = HttpServer:new({
+            port = 8095,
+            router = router,
+            read_timeout_sec = 2,
+            deps = deps,
+        })
+        server:start()
+
+        -- 接受一个连接并触发 read_request 异常
+        local ok_handle, err_handle = pcall(function()
+            state.accept_cb(42, "127.0.0.1:50001")
+        end)
+        assert.is_false(ok_handle)
+        assert.matches("malformed_read_crash", tostring(err_handle))
+        -- 连接已被释放且活跃计数归零
+        assert.are.equal(0, server:active_connections())
+        assert.same({ 42 }, state.closed_fds)
+
+        -- 触发当时挂起的读超时回调：reading 已在异常退出时清零，绝不得再对可能已复用的 FD 42 调用 socket.shutdown
+        assert.are.equal(1, #state.timeouts)
+        state.timeouts[1].fn()
+        assert.same({}, state.shutdown_fds)
+
+        server:close()
+    end)
 end)

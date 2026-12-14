@@ -83,6 +83,12 @@ local connection_guard_mt = {
     end,
 }
 
+local read_state_guard_mt = {
+    __close = function(state)
+        state.reading = false
+    end,
+}
+
 ---@param value any
 ---@param null_sentinel any
 ---@return any
@@ -638,7 +644,7 @@ function HttpServer:_handle_connection(fd, remote_addr)
     end
 
     local skynet = self:_skynet()
-    local read_state = { reading = true, timed_out = false }
+    local read_state <close> = setmetatable({ reading = true, timed_out = false }, read_state_guard_mt)
     if self.read_timeout_sec > 0 then
         local ticks = math.max(1, math.floor(self.read_timeout_sec * 100 + 0.5))
         skynet.timeout(ticks, function()
