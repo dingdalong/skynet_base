@@ -341,7 +341,9 @@ describe("redis.base 与 helper.redis_lock", function()
         local cluster_client = {
             slots = { [1] = { host = "10.0.0.1", port = 6379 }, [2] = { host = "10.0.0.2", port = 6379 } },
             connections = { a = conn_a.db, b = conn_b.db },
+            -- 严格模拟 skynet.db.redis.cluster:get_random_connection() 内部执行一次 conn:ping() == "PONG" 的真实行为。
             get_random_connection = function()
+                assert(conn_a.db:ping() == "PONG", "Can't reach a single startup node.")
                 return conn_a.db
             end,
             keyslot = function(_, k)
@@ -378,7 +380,7 @@ describe("redis.base 与 helper.redis_lock", function()
         })
 
         assert.is_true(svc.is_cluster)
-        -- 启动探活已真实发出一次 PING
+        -- 复用 get_random_connection() 内部探活：启动恰好发出 1 次 PING，ping() 恰好再发出 1 次 PING，绝不重复发送。
         assert.are.equal(1, conn_a.pings())
         assert.are.equal("PONG", svc:ping({}))
         assert.are.equal(2, conn_a.pings())
@@ -439,7 +441,7 @@ describe("redis.base 与 helper.redis_lock", function()
         assert.is_true(closed_bad_ping)
         assert.is_nil(svc_bad.db)
 
-        -- 3. 运行期集群不可达时 ping() 必须报错，绝不假返回 PONG
+        -- 3. 运行期集群不可达时 ping() 必须报错，绝不假返回 PONG；正常时复用驱动内部单次 PING 不重复发包
         local reachable = true
         local conn = make_fake_redis()
         local svc_live = RedisBase:new()
@@ -454,6 +456,7 @@ describe("redis.base 与 helper.redis_lock", function()
                                 if not reachable then
                                     error("cluster down")
                                 end
+                                assert(conn.db:ping() == "PONG")
                                 return conn.db
                             end,
                             close_all_connection = function() end,
@@ -462,7 +465,9 @@ describe("redis.base 与 helper.redis_lock", function()
                 },
             },
         })
+        assert.are.equal(1, conn.pings())
         assert.are.equal("PONG", svc_live:ping({}))
+        assert.are.equal(2, conn.pings())
         reachable = false
         assert.error_matches(function()
             svc_live:ping({})

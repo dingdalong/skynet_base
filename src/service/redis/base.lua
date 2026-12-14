@@ -182,9 +182,9 @@ function Redis:init(params)
         local ok_probe, probe_err = pcall(function()
             assert(type(db) == "table" and type(db.slots) == "table" and next(db.slots) ~= nil, "集群槽位表为空")
             assert(type(db.get_random_connection) == "function", "集群客户端缺少 get_random_connection")
-            local conn = assert(db:get_random_connection(), "集群无可用节点连接")
-            local pong = conn:ping()
-            assert(pong == "PONG", "集群探活返回异常: " .. tostring(pong))
+            -- skynet.db.redis.cluster:get_random_connection() 内部已执行 conn:ping() == "PONG"，
+            -- 仅收到 PONG 才返回连接，直接复用其探活结果避免发出第二次重复 PING。
+            assert(db:get_random_connection(), "集群无可用节点连接")
         end)
         if not ok_probe then
             if type(db) == "table" and type(db.close_all_connection) == "function" then
@@ -264,10 +264,9 @@ function Redis:ping(_)
     local db = self:_client()
     if self.is_cluster then
         assert(type(db.get_random_connection) == "function", "Redis 集群客户端缺少 get_random_connection")
-        local conn = assert(db:get_random_connection(), "Redis 集群无可用节点连接")
-        local pong = conn:ping()
-        assert(pong == "PONG", "Redis 集群探活返回异常: " .. tostring(pong))
-        return pong
+        -- 复用 get_random_connection() 内部的真实 PING == "PONG" 探活，避免重复网络请求。
+        assert(db:get_random_connection(), "Redis 集群无可用节点连接")
+        return "PONG"
     end
     return db:ping()
 end
