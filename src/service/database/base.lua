@@ -313,7 +313,18 @@ local function get_collection(db, name)
     return collection
 end
 
+local CURSOR_GUARD_MT = {
+    __close = function(guard)
+        local cursor = guard.cursor
+        if type(cursor) == "table" and type(cursor.close) == "function" then
+            pcall(cursor.close, cursor)
+        end
+    end,
+}
+
 local function collect(cursor)
+    local _cursor_guard <close> = setmetatable({ cursor = cursor }, CURSOR_GUARD_MT)
+    local _ = _cursor_guard
     local documents = {}
     while cursor:hasNext() do documents[#documents + 1] = cursor:next() end
     return documents
@@ -322,6 +333,8 @@ end
 Database.get_collection = get_collection
 Database.collect = collect
 
+---查询文档列表。第 4 参支持 `database.FindOptions`（含 `projection`/`sort`/`limit`/`skip`）或直接传投影表；
+---若文档字段名恰好与选项名冲突（如仅投影 `{ limit = 1 }` / `{ skip = 1 }`），请显式使用 `{ projection = { limit = 1 } }`。
 ---@param _ base.CommandContext
 ---@param collection string
 ---@param filter table?
@@ -357,16 +370,41 @@ function Database:find(_, collection, filter, opts_or_projection)
     return collect(cursor)
 end
 
----按 _id 续读，限制一次节点 RPC 携带的文档数量和大小。
+---按 _id 续读，限制一次节点 RPC 携带的文档数量和大小。不修改调用方传入的 `filter` 表。
+---@param _ base.CommandContext
+---@param collection string
+---@param filter table?
+---@param after any
+---@return { rows: table[], after: any }
 function Database:find_page(_, collection, filter, after)
-    if after ~= nil then filter["$expr"] = { ["$gt"] = { "$_id", { ["$literal"] = after } } } end
-    local cursor = get_collection(self.db, collection):find(filter):sort({ _id = 1 }):limit(64)
+    local query
+    if filter == nil then
+        query = {}
+    else
+        assert(type(filter) == "table", "find_page filter 必须是 table 或 nil")
+        query = table.copy(filter)
+    end
+    if after ~= nil then
+        local after_expr = { ["$gt"] = { "$_id", { ["$literal"] = after } } }
+        if query["$expr"] == nil then
+            query["$expr"] = after_expr
+        else
+            query = {
+                ["$and"] = {
+                    query,
+                    { ["$expr"] = after_expr },
+                },
+            }
+        end
+    end
+    local cursor = get_collection(self.db, collection):find(query):sort({ _id = 1 }):limit(64)
+    local _cursor_guard <close> = setmetatable({ cursor = cursor }, CURSOR_GUARD_MT)
+    local _ = _cursor_guard
     local rows, bytes = {}, 0
     while cursor:hasNext() do
         local row = cursor:next()
         local size = #bson.encode(row)
         if #rows > 0 and bytes + size > 1024 * 1024 then
-            cursor:close()
             return { rows = rows, after = rows[#rows]._id }
         end
         rows[#rows + 1], bytes = row, bytes + size

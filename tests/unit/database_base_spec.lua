@@ -602,5 +602,93 @@ describe("database.base", function()
             svc_scope:restore()
             assert.is_true(ok_run, tostring(err_run))
         end)
+
+        it("find 与 find_page 异常退出必定释放游标，find_page 不污染调用方 filter 且支持 nil/已有 $expr（B-11）", function()
+            -- 1. collect / find 中途抛错必须经 <close> 调用 cursor:close()
+            local closed_collect = 0
+            local bad_cursor = {
+                step = 0,
+                hasNext = function(self)
+                    self.step = self.step + 1
+                    if self.step == 2 then
+                        error("getMore failed", 0)
+                    end
+                    return true
+                end,
+                next = function() return { _id = 1 } end,
+                close = function() closed_collect = closed_collect + 1 end,
+            }
+            assert.error_matches(function()
+                Database.collect(bad_cursor)
+            end, "getMore failed")
+            assert.are.equal(1, closed_collect)
+
+            -- 2. find_page 不修改调用方传入的 filter，支持 nil filter 与已有 $expr 保留，并在异常路径关闭游标
+            local closed_page = 0
+            local captured_queries = {}
+            local throw_on_next = false
+            local page_db = Database:new()
+            page_db.db = {
+                getCollection = function()
+                    return {
+                        find = function(_, q)
+                            captured_queries[#captured_queries + 1] = q
+                            local idx = 0
+                            local items = { { _id = 10 }, { _id = 11 } }
+                            local cursor = {}
+                            function cursor:sort() return self end
+                            function cursor:limit() return self end
+                            function cursor:hasNext()
+                                if throw_on_next and idx == 1 then
+                                    error("page boom", 0)
+                                end
+                                return idx < #items
+                            end
+                            function cursor:next()
+                                idx = idx + 1
+                                return items[idx]
+                            end
+                            function cursor:close()
+                                closed_page = closed_page + 1
+                            end
+                            return cursor
+                        end,
+                    }
+                end,
+            }
+
+            local caller_filter = { status = "pending" }
+            local p1 = page_db:find_page({}, "jobs", caller_filter, 9)
+            assert.are.equal(2, #p1.rows)
+            -- 调用方 filter 绝不被注入 $expr 污染
+            assert.same({ status = "pending" }, caller_filter)
+            assert.is_not_nil(captured_queries[1]["$expr"])
+            assert.are.equal(1, closed_page)
+
+            -- filter = nil 且 after ~= nil 不崩
+            local p2 = page_db:find_page({}, "jobs", nil, 10)
+            assert.are.equal(2, #p2.rows)
+            assert.is_not_nil(captured_queries[2]["$expr"])
+            assert.are.equal(2, closed_page)
+
+            -- 已有 $expr 时不覆盖原条件，组合到 $and
+            local expr_filter = { ["$expr"] = { ["$eq"] = { "$a", "$b" } } }
+            page_db:find_page({}, "jobs", expr_filter, 10)
+            assert.same({ ["$expr"] = { ["$eq"] = { "$a", "$b" } } }, expr_filter)
+            assert.is_table(captured_queries[3]["$and"])
+            assert.are.equal(2, #captured_queries[3]["$and"])
+            assert.are.equal(3, closed_page)
+
+            -- 中途抛错仍释放游标
+            throw_on_next = true
+            assert.error_matches(function()
+                page_db:find_page({}, "jobs", { status = "pending" }, 10)
+            end, "page boom")
+            assert.are.equal(4, closed_page)
+
+            -- 3. 字段名与选项名冲突时使用 { projection = { limit = 1 } } 无歧义透传投影
+            db_service:find({}, "quotas", { uid = "u1" }, { projection = { limit = 1 } })
+            assert.same({ limit = 1 }, find_calls[#find_calls].projection)
+        end)
     end)
 end)
