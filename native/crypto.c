@@ -6,10 +6,10 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
-#include <stdlib.h>
 #include <string.h>
 
 #define MAX_PEM_BYTES (64 * 1024)
+#define MAX_SIG_BYTES 2048
 #define MAX_GCM_PLAINTEXT_BYTES (16 * 1024 * 1024)
 #define MAX_GCM_AAD_BYTES (1024 * 1024)
 #define GCM_NONCE_BYTES 12
@@ -40,8 +40,11 @@ static int random_bytes(lua_State *L) {
     lua_Integer length = luaL_checkinteger(L, 1);
     unsigned char bytes[64];
     luaL_argcheck(L, length >= 1 && length <= (lua_Integer)sizeof(bytes), 1, "invalid random length");
-    if (RAND_bytes(bytes, (int)length) != 1)
+    if (RAND_bytes(bytes, (int)length) != 1) {
+        OPENSSL_cleanse(bytes, sizeof(bytes));
+        ERR_clear_error();
         return luaL_error(L, "secure random generation failed");
+    }
     lua_pushlstring(L, (const char *)bytes, (size_t)length);
     OPENSSL_cleanse(bytes, sizeof(bytes));
     return 1;
@@ -56,8 +59,11 @@ static int derive(lua_State *L) {
     luaL_argcheck(L, salt_size == 16, 2, "invalid salt length");
     /* Keep one derivation within a single worker VM and cap its memory. */
     if (EVP_PBE_scrypt(password, size, salt, salt_size, 32768, 8, 3, 64 * 1024 * 1024, hash,
-                       sizeof(hash)) != 1)
+                       sizeof(hash)) != 1) {
+        OPENSSL_cleanse(hash, sizeof(hash));
+        ERR_clear_error();
         return luaL_error(L, "password derivation failed");
+    }
     lua_pushlstring(L, (const char *)hash, sizeof(hash));
     OPENSSL_cleanse(hash, sizeof(hash));
     return 1;
@@ -69,8 +75,11 @@ static int sha256(lua_State *L) {
     unsigned char digest[32];
     unsigned int digest_size = 0;
     if (EVP_Digest(input, size, digest, &digest_size, EVP_sha256(), NULL) != 1 ||
-        digest_size != sizeof(digest))
+        digest_size != sizeof(digest)) {
+        OPENSSL_cleanse(digest, sizeof(digest));
+        ERR_clear_error();
         return luaL_error(L, "sha256 digest failed");
+    }
     lua_pushlstring(L, (const char *)digest, sizeof(digest));
     OPENSSL_cleanse(digest, sizeof(digest));
     return 1;
@@ -91,8 +100,10 @@ static int sign_pem(lua_State *L) {
     luaL_argcheck(L, pem_len > 0 && pem_len <= MAX_PEM_BYTES, 1, "invalid PEM length");
 
     BIO *bio = BIO_new_mem_buf(pem, (int)pem_len);
-    if (!bio)
+    if (!bio) {
+        ERR_clear_error();
         return luaL_error(L, "failed to allocate PEM bio");
+    }
 
     EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, no_password_cb, NULL);
     BIO_free(bio);
@@ -104,35 +115,31 @@ static int sign_pem(lua_State *L) {
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     if (!ctx) {
         EVP_PKEY_free(pkey);
+        ERR_clear_error();
         return luaL_error(L, "failed to allocate digest context");
     }
 
+    unsigned char sig[MAX_SIG_BYTES];
     size_t sig_len = 0;
-    unsigned char *sig = NULL;
     int ok = 0;
 
     if (EVP_DigestSignInit(ctx, NULL, EVP_sha256(), NULL, pkey) == 1 &&
         EVP_DigestSign(ctx, NULL, &sig_len, (const unsigned char *)data, data_len) == 1 &&
-        sig_len > 0) {
-        sig = (unsigned char *)malloc(sig_len);
-        if (sig && EVP_DigestSign(ctx, sig, &sig_len, (const unsigned char *)data, data_len) == 1)
+        sig_len > 0 && sig_len <= sizeof(sig)) {
+        if (EVP_DigestSign(ctx, sig, &sig_len, (const unsigned char *)data, data_len) == 1)
             ok = 1;
     }
 
     EVP_MD_CTX_free(ctx);
     EVP_PKEY_free(pkey);
     if (!ok) {
-        if (sig) {
-            OPENSSL_cleanse(sig, sig_len);
-            free(sig);
-        }
+        OPENSSL_cleanse(sig, sizeof(sig));
         ERR_clear_error();
         return luaL_error(L, "sign_pem failed");
     }
 
     lua_pushlstring(L, (const char *)sig, sig_len);
-    OPENSSL_cleanse(sig, sig_len);
-    free(sig);
+    OPENSSL_cleanse(sig, sizeof(sig));
     return 1;
 }
 
@@ -144,8 +151,10 @@ static int verify_pem(lua_State *L) {
     luaL_argcheck(L, pem_len > 0 && pem_len <= MAX_PEM_BYTES, 1, "invalid PEM length");
 
     BIO *bio = BIO_new_mem_buf(pem, (int)pem_len);
-    if (!bio)
+    if (!bio) {
+        ERR_clear_error();
         return luaL_error(L, "failed to allocate PEM bio");
+    }
 
     EVP_PKEY *pkey = PEM_read_bio_PUBKEY(bio, NULL, no_password_cb, NULL);
     BIO_free(bio);
@@ -157,6 +166,7 @@ static int verify_pem(lua_State *L) {
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     if (!ctx) {
         EVP_PKEY_free(pkey);
+        ERR_clear_error();
         return luaL_error(L, "failed to allocate digest context");
     }
 
@@ -190,15 +200,15 @@ static int aes_gcm_encrypt(lua_State *L) {
     luaL_argcheck(L, plain_len <= MAX_GCM_PLAINTEXT_BYTES, 3, "plaintext too large");
     luaL_argcheck(L, aad_len <= MAX_GCM_AAD_BYTES, 4, "aad too large");
 
-    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
-    if (!ctx)
-        return luaL_error(L, "failed to allocate cipher context");
-
+    /* 先由 Lua 托管缓冲区，避免 lua_pushlstring OOM 时泄漏 malloc 堆内存。 */
     size_t alloc_len = plain_len > 0 ? plain_len : 1;
-    unsigned char *out = (unsigned char *)malloc(alloc_len);
-    if (!out) {
-        EVP_CIPHER_CTX_free(ctx);
-        return luaL_error(L, "failed to allocate ciphertext buffer");
+    luaL_Buffer out_buf;
+    unsigned char *out = (unsigned char *)luaL_buffinitsize(L, &out_buf, alloc_len);
+
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+        ERR_clear_error();
+        return luaL_error(L, "failed to allocate cipher context");
     }
 
     unsigned char tag[GCM_TAG_BYTES];
@@ -227,16 +237,13 @@ static int aes_gcm_encrypt(lua_State *L) {
     EVP_CIPHER_CTX_free(ctx);
     if (!ok) {
         OPENSSL_cleanse(out, alloc_len);
-        free(out);
         OPENSSL_cleanse(tag, sizeof(tag));
         ERR_clear_error();
         return luaL_error(L, "aes_gcm_encrypt failed");
     }
 
-    lua_pushlstring(L, (const char *)out, (size_t)(len + fin_len));
+    luaL_pushresultsize(&out_buf, (size_t)(len + fin_len));
     lua_pushlstring(L, (const char *)tag, sizeof(tag));
-    OPENSSL_cleanse(out, alloc_len);
-    free(out);
     OPENSSL_cleanse(tag, sizeof(tag));
     return 2;
 }
@@ -258,15 +265,14 @@ static int aes_gcm_decrypt(lua_State *L) {
     luaL_argcheck(L, tag_len == GCM_TAG_BYTES, 4, "AES-GCM tag must be 16 bytes");
     luaL_argcheck(L, aad_len <= MAX_GCM_AAD_BYTES, 5, "aad too large");
 
-    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
-    if (!ctx)
-        return luaL_error(L, "failed to allocate cipher context");
-
     size_t alloc_len = ct_len > 0 ? ct_len : 1;
-    unsigned char *out = (unsigned char *)malloc(alloc_len);
-    if (!out) {
-        EVP_CIPHER_CTX_free(ctx);
-        return luaL_error(L, "failed to allocate plaintext buffer");
+    luaL_Buffer out_buf;
+    unsigned char *out = (unsigned char *)luaL_buffinitsize(L, &out_buf, alloc_len);
+
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+        ERR_clear_error();
+        return luaL_error(L, "failed to allocate cipher context");
     }
 
     unsigned char tag_buf[GCM_TAG_BYTES];
@@ -299,16 +305,13 @@ static int aes_gcm_decrypt(lua_State *L) {
 
     if (!ok) {
         OPENSSL_cleanse(out, alloc_len);
-        free(out);
         ERR_clear_error();
         lua_pushnil(L);
         lua_pushliteral(L, "auth_failed");
         return 2;
     }
 
-    lua_pushlstring(L, (const char *)out, (size_t)(len + fin_len));
-    OPENSSL_cleanse(out, alloc_len);
-    free(out);
+    luaL_pushresultsize(&out_buf, (size_t)(len + fin_len));
     return 1;
 }
 

@@ -201,6 +201,17 @@ describe("helper.crypto", function()
         assert.are.equal(16, #tag)
         assert.are.equal("", crypto.aes_gcm_decrypt(key, nonce, ct, tag))
 
+        -- 超过 LUAL_BUFFERSIZE 的大明文验证 luaL_Buffer 动态托管路径（成功与认证失败清理）
+        local big_plain = string.rep("0123456789abcdef", 4096)
+        local big_ct, big_tag = crypto.aes_gcm_encrypt(key, nonce, big_plain, "big-aad")
+        assert.are.equal(#big_plain, #big_ct)
+        local big_dec, big_err = crypto.aes_gcm_decrypt(key, nonce, big_ct, big_tag, "big-aad")
+        assert.is_nil(big_err)
+        assert.are.equal(big_plain, big_dec)
+        local big_bad, big_bad_err = crypto.aes_gcm_decrypt(key, nonce, big_ct, big_tag, "wrong-aad")
+        assert.is_nil(big_bad)
+        assert.are.equal("auth_failed", big_bad_err)
+
         -- 非法密钥/nonce/tag 长度
         assert.has_error(function() crypto.aes_gcm_encrypt("short", nonce, "x") end)
         assert.has_error(function() crypto.aes_gcm_encrypt(key, "short", "x") end)
