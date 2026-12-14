@@ -338,4 +338,42 @@ describe("config.loader", function()
             loader.secret_file("APP_HMAC_SECRET_FILE")
         end, "密码文件为空")
     end)
+
+    it("深合并对连续数组整表替换不残留旧尾项，并校验 Redis 集群 db=0 与 username 限制（B-04）", function()
+        local base = common_config()
+        base.redis = {
+            cluster_nodes = { "10.0.0.1:6379", "10.0.0.2:6379", "10.0.0.3:6379" },
+            db = 0,
+            key_prefix = "game:",
+        }
+        base.tags = { "a", "b", "c" }
+
+        -- 用 1 元素数组覆盖默认 3 元素数组：必须整表替换，绝不残留 [2]、[3]
+        local overridden = loader.build(base, {
+            redis = {
+                cluster_nodes = { "10.0.1.9:6379" },
+            },
+            tags = {},
+            cluster = {},
+        })
+        assert.same({ "10.0.1.9:6379" }, overridden.redis.cluster_nodes)
+        assert.same({}, overridden.tags)
+        -- 用空表覆盖字典配置仍保留原字典字段
+        assert.are.equal("allowlist", overridden.cluster.auth)
+        assert.are.equal("game:", overridden.redis.key_prefix)
+
+        -- 集群模式禁止非 0 db 与 username，单机模式允许
+        assert.error_matches(function()
+            loader.build(base, { redis = { db = 1 } })
+        end, "集群模式仅支持 redis.db = 0")
+        assert.error_matches(function()
+            loader.build(base, { redis = { username = "acl_user" } })
+        end, "集群模式暂不支持 redis.username")
+
+        local standalone = common_config()
+        standalone.redis = { host = "127.0.0.1", port = 6379, db = 2, username = "acl_user" }
+        local ok_standalone = loader.build(standalone, {})
+        assert.are.equal(2, ok_standalone.redis.db)
+        assert.are.equal("acl_user", ok_standalone.redis.username)
+    end)
 end)

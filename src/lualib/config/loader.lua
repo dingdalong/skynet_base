@@ -76,12 +76,35 @@ function Loader.env_number(name)
     return tonumber(raw) or raw
 end
 
+---@param value table
+---@return boolean
+local function is_sequence_array(value)
+    local count = #value
+    if count == 0 then
+        return false
+    end
+    local total = 0
+    for key in pairs(value) do
+        total = total + 1
+        if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > count then
+            return false
+        end
+    end
+    return total == count
+end
+
 ---@param target table
 ---@param source table
 local function merge(target, source)
     for key, value in pairs(source) do
-        if type(value) == "table" and type(target[key]) == "table" then
-            merge(target[key], value)
+        local existing = target[key]
+        if
+            type(value) == "table"
+            and type(existing) == "table"
+            and not is_sequence_array(value)
+            and not is_sequence_array(existing)
+        then
+            merge(existing, value)
         else
             target[key] = table.deep_copy(value)
         end
@@ -420,6 +443,13 @@ local function validate_redis(redis)
     end
     if redis.username ~= nil then
         Loader.string_field(redis.username, "redis.username")
+    end
+    if redis.cluster_nodes ~= nil then
+        assert(redis.db == 0, "服务器配置 redis.cluster_nodes 集群模式仅支持 redis.db = 0")
+        assert(
+            redis.username == nil,
+            "服务器配置 redis.cluster_nodes 集群模式暂不支持 redis.username（仅支持 password）"
+        )
     end
     if redis.password ~= nil then
         Loader.string_field(redis.password, "redis.password")
