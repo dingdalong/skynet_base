@@ -465,4 +465,36 @@ describe("service", function()
         assert.are.equal(base_error.succ, code)
         assert.same({ custom = true, source = 42, opts = { timeout_ticks = 50 } }, payload)
     end)
+
+    it("业务异常保留完整原始调用栈并归零计数，同时保留含尾部 nil 的多返回值（B-03）", function()
+        local function inner_buggy_helper()
+            error("deep_boom")
+        end
+        instance.commands.deep_fail = true
+        instance.deep_fail = function()
+            inner_buggy_helper()
+        end
+        instance.commands.multi_nil = true
+        instance.multi_nil = function()
+            return nil, "mid", nil
+        end
+
+        runtime:invoke({ source = 9 }, "init", {})
+
+        -- 1. 深层业务异常保留原始调用栈（含 inner_buggy_helper 帧），且正确释放 active_commands 与记录错误计数。
+        runtime:dispatch(1, 8, "deep_fail")
+        assert.same(table.pack(base_error.call_fail), result)
+        assert.are.equal(0, runtime.active_commands)
+        assert.are.equal(1, runtime.error_count)
+        assert.matches("deep_boom", logs[#logs])
+        assert.matches("inner_buggy_helper", logs[#logs])
+
+        -- 2. 含嵌入与尾部 nil 的多返回值经 dispatch 完整透传至 retpack，不截断参数个数。
+        runtime:dispatch(2, 8, "multi_nil")
+        assert.are.equal(4, result.n)
+        assert.are.equal(base_error.succ, result[1])
+        assert.is_nil(result[2])
+        assert.are.equal("mid", result[3])
+        assert.is_nil(result[4])
+    end)
 end)

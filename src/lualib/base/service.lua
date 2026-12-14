@@ -30,6 +30,18 @@ local SERVICE_CLOSE_GUARD_MT = {
     end,
 }
 
+local ACTIVE_COMMAND_GUARD_MT = {
+    __close = function(guard)
+        local svc = guard.service
+        svc.active_commands = svc.active_commands - 1
+        if svc.active_commands == 0 and svc.drain_waiter then
+            local waiter = svc.drain_waiter
+            svc.drain_waiter = nil
+            skynet.wakeup(waiter)
+        end
+    end,
+}
+
 ---@class base.CommandContext
 ---@field source integer
 ---@field session integer
@@ -213,23 +225,15 @@ function Service:_collect_metrics(opts)
     return builtin
 end
 
----计数覆盖让出期间，异常也必须释放占用。
+---计数覆盖让出期间，经 Lua 5.5 `<close>` 守卫确保异常时同样释放占用且不抹除原始调用栈。
 ---@param method string
 ---@param ... any
 ---@return any ...
 function Service:_invoke(method, ...)
     self.active_commands = self.active_commands + 1
-    local result = table.pack(pcall(self.instance[method], self.instance, ...))
-    self.active_commands = self.active_commands - 1
-    if self.active_commands == 0 and self.drain_waiter then
-        local waiter = self.drain_waiter
-        self.drain_waiter = nil
-        skynet.wakeup(waiter)
-    end
-    if not result[1] then
-        error(result[2], 0)
-    end
-    return table.unpack(result, 2, result.n)
+    local _active_guard <close> = setmetatable({ service = self }, ACTIVE_COMMAND_GUARD_MT)
+    local _ = _active_guard
+    return self.instance[method](self.instance, ...)
 end
 
 ---@param context base.CommandContext
@@ -291,7 +295,7 @@ function Service:_execute(context, command, ...)
         self.drain_waiter = nil
         local ok, result = true, true
         if self.instance.close then
-            ok, result = pcall(self.instance.close, self.instance)
+            ok, result = xpcall(self.instance.close, debug.traceback, self.instance)
         end
         -- 若 instance:close() 期间有显式放行的 closing_commands 在途，收尾再等其归零。
         while self.active_commands > 0 do
@@ -332,6 +336,35 @@ function Service:_execute(context, command, ...)
     return base_error.succ, self:_invoke(command, context, ...)
 end
 
+local INVOKE_METRIC_GUARD_MT = {
+    __close = function(guard)
+        if not guard.recorded then
+            guard.recorded = true
+            guard.service:_record_command(
+                guard.command,
+                clock_elapsed(guard.started, guard.scale),
+                true
+            )
+        end
+    end,
+}
+
+---@param self base.Service
+---@param metric_guard { command: any, started: integer, scale: number, recorded: boolean }
+---@param code base_error
+---@param ... any
+---@return base_error
+---@return any ...
+local function finish_invoke(self, metric_guard, code, ...)
+    metric_guard.recorded = true
+    self:_record_command(
+        metric_guard.command,
+        clock_elapsed(metric_guard.started, metric_guard.scale),
+        code == base_error.call_fail
+    )
+    return code, ...
+end
+
 ---@param context base.CommandContext
 ---@param command string
 ---@param ... any
@@ -339,15 +372,36 @@ end
 ---@return any ...
 function Service:invoke(context, command, ...)
     local started, scale = clock_start()
-    local result = table.pack(pcall(self._execute, self, context, command, ...))
-    local elapsed = clock_elapsed(started, scale)
-    if not result[1] then
-        self:_record_command(command, elapsed, true)
-        error(result[2], 0)
+    local metric_guard <close> = setmetatable({
+        service = self,
+        command = command,
+        started = started,
+        scale = scale,
+        recorded = false,
+    }, INVOKE_METRIC_GUARD_MT)
+    return finish_invoke(self, metric_guard, self:_execute(context, command, ...))
+end
+
+---@param self base.Service
+---@param session integer
+---@param command any
+---@param ok boolean
+---@param ... any
+local function finish_dispatch(self, session, command, ok, ...)
+    if not ok then
+        local err = ...
+        if command == "init" and self.state == "initializing" then
+            self.state = "failed"
+        end
+        log.failure(SERVICE_NAME, tostring(command), err)
+        if session ~= 0 then
+            skynet.retpack(base_error.call_fail)
+        end
+        return
     end
-    local code = result[2]
-    self:_record_command(command, elapsed, code == base_error.call_fail)
-    return table.unpack(result, 2, result.n)
+    if session ~= 0 then
+        skynet.retpack(...)
+    end
 end
 
 ---@param session integer
@@ -355,22 +409,12 @@ end
 ---@param command string
 ---@param ... any
 function Service:dispatch(session, source, command, ...)
-    local result = table.pack(xpcall(function(...)
-        return self:invoke({ source = source, session = session }, command, ...)
-    end, debug.traceback, ...))
-    if not result[1] then
-        if command == "init" and self.state == "initializing" then
-            self.state = "failed"
-        end
-        log.failure(SERVICE_NAME, tostring(command), result[2])
-        if session ~= 0 then
-            skynet.retpack(base_error.call_fail)
-        end
-        return
-    end
-    if session ~= 0 then
-        skynet.retpack(table.unpack(result, 2, result.n))
-    end
+    finish_dispatch(
+        self,
+        session,
+        command,
+        xpcall(self.invoke, debug.traceback, self, { source = source, session = session }, command, ...)
+    )
 end
 
 ---@param module_name string
