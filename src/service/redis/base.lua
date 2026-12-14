@@ -178,7 +178,21 @@ function Redis:init(params)
             db = cfg.db or 0,
             auth = cfg.password,
         }
-        self.db = cluster_mod.new(startup_nodes, cluster_opt)
+        local db = cluster_mod.new(startup_nodes, cluster_opt)
+        local ok_probe, probe_err = pcall(function()
+            assert(type(db) == "table" and type(db.slots) == "table" and next(db.slots) ~= nil, "集群槽位表为空")
+            assert(type(db.get_random_connection) == "function", "集群客户端缺少 get_random_connection")
+            local conn = assert(db:get_random_connection(), "集群无可用节点连接")
+            local pong = conn:ping()
+            assert(pong == "PONG", "集群探活返回异常: " .. tostring(pong))
+        end)
+        if not ok_probe then
+            if type(db) == "table" and type(db.close_all_connection) == "function" then
+                pcall(db.close_all_connection, db)
+            end
+            error("Redis 集群启动校验失败: " .. tostring(probe_err), 0)
+        end
+        self.db = db
         self.is_cluster = true
         log.info(
             "redis",
@@ -190,13 +204,23 @@ function Redis:init(params)
         )
     else
         local redis_mod = (self._deps and self._deps.redis) or require("skynet.db.redis")
-        self.db = redis_mod.connect({
+        local db = redis_mod.connect({
             host = cfg.host,
             port = cfg.port,
             db = cfg.db or 0,
             username = cfg.username,
             auth = cfg.password,
         })
+        local ok_ping, pong = pcall(function()
+            return db:ping()
+        end)
+        if not ok_ping or pong ~= "PONG" then
+            if type(db) == "table" and type(db.disconnect) == "function" then
+                pcall(db.disconnect, db)
+            end
+            error("Redis 启动探活失败: " .. tostring(pong), 0)
+        end
+        self.db = db
         self.is_cluster = false
         log.info(
             "redis",
@@ -239,7 +263,11 @@ end
 function Redis:ping(_)
     local db = self:_client()
     if self.is_cluster then
-        return "PONG"
+        assert(type(db.get_random_connection) == "function", "Redis 集群客户端缺少 get_random_connection")
+        local conn = assert(db:get_random_connection(), "Redis 集群无可用节点连接")
+        local pong = conn:ping()
+        assert(pong == "PONG", "Redis 集群探活返回异常: " .. tostring(pong))
+        return pong
     end
     return db:ping()
 end

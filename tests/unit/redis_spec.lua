@@ -339,7 +339,11 @@ describe("redis.base 与 helper.redis_lock", function()
         local startup_seen
 
         local cluster_client = {
+            slots = { [1] = { host = "10.0.0.1", port = 6379 }, [2] = { host = "10.0.0.2", port = 6379 } },
             connections = { a = conn_a.db, b = conn_b.db },
+            get_random_connection = function()
+                return conn_a.db
+            end,
             keyslot = function(_, k)
                 return k:find("a", 1, true) and 1 or 2
             end,
@@ -374,6 +378,10 @@ describe("redis.base 与 helper.redis_lock", function()
         })
 
         assert.is_true(svc.is_cluster)
+        -- 启动探活已真实发出一次 PING
+        assert.are.equal(1, conn_a.pings())
+        assert.are.equal("PONG", svc:ping({}))
+        assert.are.equal(2, conn_a.pings())
         assert.same({
             { host = "10.0.0.1", port = 6379 },
             { host = "10.0.0.2", port = 6379 },
@@ -383,6 +391,104 @@ describe("redis.base 与 helper.redis_lock", function()
         assert.same({ "1", "3" }, svc:mget({}, { "alpha", "zzz" }))
         assert.is_true(svc:close())
         assert.is_true(closed_cluster)
+    end)
+
+    it("redis.base 集群启动空槽位或探活失败时必须 fail-fast 并回收连接，ping 真实探活不假返回（B-01）", function()
+        -- 1. 上游 cluster.new 吞掉连接/鉴权错误返回空 slots={}：init 必须抛错并清理连接
+        local closed_empty = false
+        local svc_empty = RedisBase:new()
+        assert.error_matches(function()
+            svc_empty:init({
+                deps = {
+                    cfg = { redis = { cluster_nodes = { "10.0.0.1:6379" }, keepalive_sec = 0 } },
+                    rediscluster = {
+                        new = function()
+                            return {
+                                slots = {},
+                                close_all_connection = function() closed_empty = true end,
+                            }
+                        end,
+                    },
+                },
+            })
+        end, "集群槽位表为空")
+        assert.is_true(closed_empty)
+        assert.is_nil(svc_empty.db)
+
+        -- 2. 槽位非空但启动探活失败：init 同样必须抛错并清理连接
+        local closed_bad_ping = false
+        local svc_bad = RedisBase:new()
+        assert.error_matches(function()
+            svc_bad:init({
+                deps = {
+                    cfg = { redis = { cluster_nodes = { "10.0.0.1:6379" }, keepalive_sec = 0 } },
+                    rediscluster = {
+                        new = function()
+                            return {
+                                slots = { [0] = { host = "10.0.0.1", port = 6379 } },
+                                get_random_connection = function()
+                                    error("Can't reach a single startup node.")
+                                end,
+                                close_all_connection = function() closed_bad_ping = true end,
+                            }
+                        end,
+                    },
+                },
+            })
+        end, "Can't reach a single startup node")
+        assert.is_true(closed_bad_ping)
+        assert.is_nil(svc_bad.db)
+
+        -- 3. 运行期集群不可达时 ping() 必须报错，绝不假返回 PONG
+        local reachable = true
+        local conn = make_fake_redis()
+        local svc_live = RedisBase:new()
+        svc_live:init({
+            deps = {
+                cfg = { redis = { cluster_nodes = { "10.0.0.1:6379" }, keepalive_sec = 0 } },
+                rediscluster = {
+                    new = function()
+                        return {
+                            slots = { [0] = { host = "10.0.0.1", port = 6379 } },
+                            get_random_connection = function()
+                                if not reachable then
+                                    error("cluster down")
+                                end
+                                return conn.db
+                            end,
+                            close_all_connection = function() end,
+                        }
+                    end,
+                },
+            },
+        })
+        assert.are.equal("PONG", svc_live:ping({}))
+        reachable = false
+        assert.error_matches(function()
+            svc_live:ping({})
+        end, "cluster down")
+        assert.is_true(svc_live:close())
+
+        -- 4. 单机模式启动探活失败同样断开并抛错
+        local disconnected = false
+        local svc_single = RedisBase:new()
+        assert.error_matches(function()
+            svc_single:init({
+                deps = {
+                    cfg = { redis = { host = "127.0.0.1", port = 6379, keepalive_sec = 0 } },
+                    redis = {
+                        connect = function()
+                            return {
+                                ping = function() error("NOAUTH") end,
+                                disconnect = function() disconnected = true end,
+                            }
+                        end,
+                    },
+                },
+            })
+        end, "NOAUTH")
+        assert.is_true(disconnected)
+        assert.is_nil(svc_single.db)
     end)
 
     it("helper.redis_lock 通过 <close> 守卫确定性解锁，区分锁冲突与 RPC 故障", function()

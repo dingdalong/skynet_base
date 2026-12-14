@@ -65,5 +65,5 @@
 ## 三、Redis 服务与 `<close>` 分布式锁
 
 - **接入方式**：在节点 `etc/cfg/common.lua` 合并 `loader.redis(opts?)`，在 `schema.lua` 合入 `loader.redis_env()`，启动时 `instance:launch(config.redis.service, 1, nil, ".redis")`。
-- **单机与集群透明切换**：配置 `redis.cluster_nodes`（`host:port` 数组）时自动启用 `skynet.db.redis.cluster`，否则以单机 `skynet.db.redis` 连接；均支持全局 `key_prefix` 自动加前缀、周期 `keepalive_sec` 心跳保活、批量 `msetex` 管道写入与关服优雅断连。
+- **单机与集群透明切换**：配置 `redis.cluster_nodes`（`host:port` 数组）时自动启用 `skynet.db.redis.cluster`，否则以单机 `skynet.db.redis` 连接；启动期强校验集群槽位表非空并真实发出 `PING == "PONG"`（失败即清理连接并 fail-fast），运行期 `ping()` 在集群模式下同样真实探活；均支持全局 `key_prefix` 自动加前缀、周期 `keepalive_sec` 心跳保活、批量 `msetex` 管道写入与关服优雅断连。
 - **原子分布式锁（`helper.redis_lock`）**：底层用 `SET key token NX PX ttl_ms` 抢锁，Lua 脚本比对 `token` 原子解锁/续期防误删他人锁；业务侧通过 `local guard <close>, err = RedisLock.acquire(key, ttl_ms)` 或 `RedisLock.with_lock(...)` 持有锁，清晰区分 `"locked"`（锁冲突）与 `"rpc_failed"`（Redis 不可用），异常退出时由 Lua 5.5 `<close>` 确定性解锁。
