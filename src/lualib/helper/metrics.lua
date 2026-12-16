@@ -14,32 +14,64 @@ local HELP_ESCAPE_MAP = {
     ["\n"] = "\\n",
 }
 
+---@class helper.HistogramState
+---@field bounds number[]
+---@field counts integer[]
+---@field count integer
+---@field sum number
+
 ---@class helper.MetricSample
 ---@field labels table<string, string>
----@field value number
+---@field value number?
+---@field bounds number[]?
+---@field counts integer[]?
+---@field count integer?
+---@field sum number?
 
 ---@class helper.MetricFamily
 ---@field name string
----@field type "counter"|"gauge"
+---@field type "counter"|"gauge"|"histogram"
 ---@field help string
 ---@field samples helper.MetricSample[]
 
 ---@class helper.InternalMetricSample
 ---@field labels table<string, string>
 ---@field sorted_keys string[]
----@field value number
+---@field value number?
+---@field bounds number[]?
+---@field counts integer[]?
+---@field count integer?
+---@field sum number?
 
 ---@class helper.InternalMetricFamily
 ---@field name string
----@field type "counter"|"gauge"
+---@field type "counter"|"gauge"|"histogram"
 ---@field help string
+---@field bounds number[]?
 ---@field samples table<string, helper.InternalMetricSample>
 
 ---@class helper.Metrics
+---@field LATENCY_BUCKETS number[]
 ---@field default_labels table<string, string>
 ---@field families table<string, helper.InternalMetricFamily>
 ---@overload fun(default_labels?: table<string, string|number|boolean>): helper.Metrics
 local Metrics = class()
+
+Metrics.LATENCY_BUCKETS = {
+    0.001,
+    0.0025,
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1,
+    2.5,
+    5,
+    10,
+}
 
 ---@param value any
 ---@return boolean
@@ -58,9 +90,109 @@ end
 ---@param kind any
 local function assert_metric_kind(kind)
     assert(
-        kind == "counter" or kind == "gauge",
+        kind == "counter" or kind == "gauge" or kind == "histogram",
         string.format("无效的指标类型: %s", tostring(kind))
     )
+end
+
+---@param value any
+---@return integer?
+local function to_non_negative_int(value)
+    if not is_finite_number(value) or value < 0 then
+        return nil
+    end
+    return math.tointeger(value)
+end
+
+---@param bounds any
+---@return number[]
+local function validate_and_copy_bounds(bounds)
+    assert(type(bounds) == "table", "histogram 桶边界必须是数组")
+    local count = #bounds
+    assert(count >= 1, "histogram 桶边界不能为空")
+    local total_keys = 0
+    for key in pairs(bounds) do
+        total_keys = total_keys + 1
+        assert(
+            type(key) == "number" and math.type(key) == "integer" and key >= 1 and key <= count,
+            "histogram 桶边界必须是连续数组"
+        )
+    end
+    assert(total_keys == count, "histogram 桶边界必须是连续数组")
+
+    local copied = {}
+    local prev
+    for i = 1, count do
+        local bound = bounds[i]
+        assert(is_finite_number(bound), "histogram 桶边界必须是有限数字")
+        if prev ~= nil then
+            assert(bound > prev, "histogram 桶边界必须严格递增")
+        end
+        copied[i] = bound
+        prev = bound
+    end
+    return copied
+end
+
+---@param a number[]
+---@param b number[]
+---@return boolean
+local function bounds_equal(a, b)
+    if #a ~= #b then
+        return false
+    end
+    for i = 1, #a do
+        if a[i] ~= b[i] then
+            return false
+        end
+    end
+    return true
+end
+
+---@param arr number[]|integer[]
+---@return number[]|integer[]
+local function copy_array(arr)
+    local out = {}
+    for i = 1, #arr do
+        out[i] = arr[i]
+    end
+    return out
+end
+
+---@param state any
+---@return number[] bounds
+---@return integer[] counts
+---@return integer count
+---@return number sum
+local function validate_and_copy_histogram(state)
+    assert(type(state) == "table", "histogram 状态必须是 table")
+    local bounds = validate_and_copy_bounds(state.bounds)
+    local n = #bounds
+    assert(type(state.counts) == "table", "histogram counts 必须是数组")
+
+    local total_keys = 0
+    for key in pairs(state.counts) do
+        total_keys = total_keys + 1
+        assert(
+            type(key) == "number" and math.type(key) == "integer" and key >= 1 and key <= n,
+            "histogram counts 必须是与 bounds 等长的连续数组"
+        )
+    end
+    assert(total_keys == n, "histogram counts 必须是与 bounds 等长的连续数组")
+
+    local counts = {}
+    local bucket_sum = 0
+    for i = 1, n do
+        local ci = to_non_negative_int(state.counts[i])
+        assert(ci ~= nil, "histogram 桶计数必须是非负整数")
+        counts[i] = ci
+        bucket_sum = bucket_sum + ci
+    end
+
+    local total_count = to_non_negative_int(state.count)
+    assert(total_count ~= nil and total_count >= bucket_sum, "histogram 总计数必须是不小于桶累计的非负整数")
+    assert(is_finite_number(state.sum), "histogram sum 必须是有限数字")
+    return bounds, counts, total_count, state.sum
 end
 
 ---@param key any
@@ -177,10 +309,20 @@ local function export_families_map(families_map)
         local exported_samples = {}
         for j = 1, #internal_samples do
             local sample = internal_samples[j]
-            exported_samples[j] = {
-                labels = table.copy(sample.labels),
-                value = sample.value,
-            }
+            if family.type == "histogram" then
+                exported_samples[j] = {
+                    labels = table.copy(sample.labels),
+                    bounds = copy_array(sample.bounds),
+                    counts = copy_array(sample.counts),
+                    count = sample.count,
+                    sum = sample.sum,
+                }
+            else
+                exported_samples[j] = {
+                    labels = table.copy(sample.labels),
+                    value = sample.value,
+                }
+            end
         end
 
         result[i] = {
@@ -279,8 +421,43 @@ function Metrics:ctor(default_labels)
     self.families = {}
 end
 
+---创建热路径直方图纯表状态（默认使用延迟桶 `Metrics.LATENCY_BUCKETS`）。
+---@param bounds number[]?
+---@return helper.HistogramState
+function Metrics.new_histogram(bounds)
+    local copied = bounds == nil and copy_array(Metrics.LATENCY_BUCKETS) or validate_and_copy_bounds(bounds)
+    local counts = {}
+    for i = 1, #copied do
+        counts[i] = 0
+    end
+    return {
+        bounds = copied,
+        counts = counts,
+        count = 0,
+        sum = 0,
+    }
+end
+
+---在热路径记录一次直方图观测值（O(桶数) 计数，不分配内存）。
+---@param state helper.HistogramState
+---@param value number
+function Metrics.observe(state, value)
+    assert(type(state) == "table", "histogram 状态必须是 table")
+    assert(is_finite_number(value), "histogram 观测值必须是有限数字")
+    local bounds = state.bounds
+    local counts = state.counts
+    for i = 1, #bounds do
+        if value <= bounds[i] then
+            counts[i] = counts[i] + 1
+            break
+        end
+    end
+    state.count = state.count + 1
+    state.sum = state.sum + value
+end
+
 ---@param name string
----@param kind "counter"|"gauge"
+---@param kind "counter"|"gauge"|"histogram"
 ---@param help string?
 ---@return helper.InternalMetricFamily
 function Metrics:_ensure_family(name, kind, help)
@@ -304,6 +481,7 @@ function Metrics:_ensure_family(name, kind, help)
         name = name,
         type = kind,
         help = help or "",
+        bounds = nil,
         samples = {},
     }
     self.families[name] = family
@@ -311,7 +489,7 @@ function Metrics:_ensure_family(name, kind, help)
 end
 
 ---@param name string
----@param kind "counter"|"gauge"
+---@param kind "counter"|"gauge"|"histogram"
 ---@param help string?
 ---@return helper.Metrics
 function Metrics:define(name, kind, help)
@@ -368,6 +546,36 @@ function Metrics:set(name, labels, value, help)
     return sample.value
 end
 
+---将热路径直方图状态快照写入注册表（复制桶与计数，避免外部后续观测污染快照）。
+---@param name string
+---@param labels table<string, string|number|boolean>?
+---@param state helper.HistogramState
+---@param help string?
+---@return integer
+function Metrics:set_histogram(name, labels, state, help)
+    local family = self:_ensure_family(name, "histogram", help)
+    local bounds, counts, count, sum = validate_and_copy_histogram(state)
+    if family.bounds ~= nil then
+        assert(
+            bounds_equal(family.bounds, bounds),
+            string.format("histogram 桶边界不一致 name=%s", name)
+        )
+    else
+        family.bounds = copy_array(bounds)
+    end
+    local merged, sorted_keys, sample_key = merge_and_key_labels(self.default_labels, labels)
+    assert(merged.le == nil, "histogram 标签禁止使用保留名 le")
+    family.samples[sample_key] = {
+        labels = merged,
+        sorted_keys = sorted_keys,
+        bounds = bounds,
+        counts = counts,
+        count = count,
+        sum = sum,
+    }
+    return count
+end
+
 ---导出可供 RPC 序列化的纯表指标族数组（按指标名与标签确定性排序）。
 ---@return helper.MetricFamily[]
 function Metrics:export()
@@ -417,6 +625,7 @@ function Metrics.merge(exports_list)
                     name = family.name,
                     type = family.type,
                     help = family.help or "",
+                    bounds = nil,
                     samples = {},
                 }
                 merged_families[family.name] = dest
@@ -425,21 +634,50 @@ function Metrics.merge(exports_list)
             if family.samples then
                 for _, sample in ipairs(family.samples) do
                     assert(type(sample) == "table", "sample 必须是 table")
-                    assert(type(sample.value) == "number", "sample.value 必须是数字")
                     local labels, sorted_keys, sample_key = merge_and_key_labels(empty_base, sample.labels)
                     local existing = dest.samples[sample_key]
-                    if existing then
-                        if dest.type == "counter" then
-                            existing.value = existing.value + sample.value
+                    if dest.type == "histogram" then
+                        assert(labels.le == nil, "histogram 标签禁止使用保留名 le")
+                        local bounds, counts, count, sum = validate_and_copy_histogram(sample)
+                        if dest.bounds ~= nil then
+                            assert(
+                                bounds_equal(dest.bounds, bounds),
+                                string.format("合并 histogram 桶边界不一致 name=%s", family.name)
+                            )
                         else
-                            existing.value = sample.value
+                            dest.bounds = copy_array(bounds)
+                        end
+                        if existing then
+                            for idx = 1, #bounds do
+                                existing.counts[idx] = existing.counts[idx] + counts[idx]
+                            end
+                            existing.count = existing.count + count
+                            existing.sum = existing.sum + sum
+                        else
+                            dest.samples[sample_key] = {
+                                labels = labels,
+                                sorted_keys = sorted_keys,
+                                bounds = bounds,
+                                counts = counts,
+                                count = count,
+                                sum = sum,
+                            }
                         end
                     else
-                        dest.samples[sample_key] = {
-                            labels = labels,
-                            sorted_keys = sorted_keys,
-                            value = sample.value,
-                        }
+                        assert(type(sample.value) == "number", "sample.value 必须是数字")
+                        if existing then
+                            if dest.type == "counter" then
+                                existing.value = existing.value + sample.value
+                            else
+                                existing.value = sample.value
+                            end
+                        else
+                            dest.samples[sample_key] = {
+                                labels = labels,
+                                sorted_keys = sorted_keys,
+                                value = sample.value,
+                            }
+                        end
                     end
                 end
             end
@@ -473,21 +711,59 @@ function Metrics.render(families)
             end
             table.sort(label_keys)
 
-            local value_text = format_value(sample.value)
-            if #label_keys == 0 then
-                lines[#lines + 1] = string.format("%s %s", family.name, value_text)
-            else
+            local base_labels = ""
+            if #label_keys > 0 then
                 local label_parts = {}
                 for i = 1, #label_keys do
                     local k = label_keys[i]
                     label_parts[i] = string.format('%s="%s"', k, escape_label_value(sample.labels[k]))
                 end
+                base_labels = table.concat(label_parts, ",")
+            end
+
+            if family.type == "histogram" then
+                local cum = 0
+                local prefix = base_labels ~= "" and (base_labels .. ",") or ""
+                for i = 1, #sample.bounds do
+                    cum = cum + sample.counts[i]
+                    lines[#lines + 1] = string.format(
+                        '%s_bucket{%sle="%s"} %s',
+                        family.name,
+                        prefix,
+                        format_value(sample.bounds[i]),
+                        format_value(cum)
+                    )
+                end
                 lines[#lines + 1] = string.format(
-                    "%s{%s} %s",
+                    '%s_bucket{%sle="+Inf"} %s',
                     family.name,
-                    table.concat(label_parts, ","),
-                    value_text
+                    prefix,
+                    format_value(sample.count)
                 )
+                if base_labels == "" then
+                    lines[#lines + 1] = string.format("%s_sum %s", family.name, format_value(sample.sum))
+                    lines[#lines + 1] = string.format("%s_count %s", family.name, format_value(sample.count))
+                else
+                    lines[#lines + 1] = string.format(
+                        "%s_sum{%s} %s",
+                        family.name,
+                        base_labels,
+                        format_value(sample.sum)
+                    )
+                    lines[#lines + 1] = string.format(
+                        "%s_count{%s} %s",
+                        family.name,
+                        base_labels,
+                        format_value(sample.count)
+                    )
+                end
+            else
+                local value_text = format_value(sample.value)
+                if base_labels == "" then
+                    lines[#lines + 1] = string.format("%s %s", family.name, value_text)
+                else
+                    lines[#lines + 1] = string.format("%s{%s} %s", family.name, base_labels, value_text)
+                end
             end
         end
     end

@@ -325,6 +325,15 @@ describe("service", function()
         package.loaded["skynet"].task = function()
             return 12
         end
+        package.loaded["skynet"].stat = function(what)
+            if what == "cpu" then
+                return 1.25
+            end
+            if what == "message" then
+                return 42
+            end
+            return 0
+        end
         instance.echo = function(_, context, ...)
             hpc_ns = hpc_ns + 25000000
             return context.source, ...
@@ -369,6 +378,10 @@ describe("service", function()
         assert.is_true(by_name.skynet_service_memory_bytes.samples[1].value > 0)
         assert.are.equal(5, by_name.skynet_service_mqlen.samples[1].value)
         assert.are.equal(12, by_name.skynet_service_tasks.samples[1].value)
+        assert.are.equal(1.25, by_name.skynet_service_cpu_seconds_total.samples[1].value)
+        assert.are.equal(42, by_name.skynet_service_messages_total.samples[1].value)
+        assert.are.equal("counter", by_name.skynet_service_cpu_seconds_total.type)
+        assert.are.equal("counter", by_name.skynet_service_messages_total.type)
 
         local rendered = Metrics.render(families)
         assert.matches('skynet_service_commands_total{command="__unknown__",service="test"} 2', rendered, 1, true)
@@ -399,6 +412,8 @@ describe("service", function()
             assert.are_not.equal("custom_jobs_total", family.name)
             assert.are_not.equal("skynet_service_mqlen", family.name)
             assert.are_not.equal("skynet_service_tasks", family.name)
+            assert.are_not.equal("skynet_service_cpu_seconds_total", family.name)
+            assert.are_not.equal("skynet_service_messages_total", family.name)
         end
 
         instance.echo = function()

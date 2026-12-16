@@ -40,7 +40,7 @@ describe("helper.metrics", function()
         assert.has_error(function() Metrics:new({ ["bad:default"] = "x" }) end)
 
         -- 非法类型、负增量、非数字与类型冲突
-        assert.has_error(function() reg:define("x", "histogram", "unsupported") end)
+        assert.has_error(function() reg:define("x", "summary", "unsupported") end)
         assert.has_error(function() reg:inc("ok_counter", nil, -1) end)
         assert.has_error(function() reg:inc("ok_counter", nil, 0 / 0) end)
         assert.has_error(function() reg:inc("ok_counter", nil, math.huge) end)
@@ -182,6 +182,119 @@ describe("helper.metrics", function()
         }, "\n") .. "\n"
 
         assert.are.equal(expected, text)
+    end)
+
+    it("histogram 支持定义、默认/自定义桶观测、快照隔离、合并求和与 Prometheus 累计渲染", function()
+        -- 默认延迟桶覆盖 1ms..10s 且严格递增
+        assert.is_true(#Metrics.LATENCY_BUCKETS >= 10)
+        assert.are.equal(0.001, Metrics.LATENCY_BUCKETS[1])
+        assert.are.equal(10, Metrics.LATENCY_BUCKETS[#Metrics.LATENCY_BUCKETS])
+
+        local default_hist = Metrics.new_histogram()
+        assert.same(Metrics.LATENCY_BUCKETS, default_hist.bounds)
+        assert.are.equal(#Metrics.LATENCY_BUCKETS, #default_hist.counts)
+        assert.are.equal(0, default_hist.count)
+        assert.are.equal(0, default_hist.sum)
+
+        local h1 = Metrics.new_histogram({ 0.01, 0.1, 1 })
+        Metrics.observe(h1, 0.005)
+        Metrics.observe(h1, 0.01) -- 恰好落在边界，计入 <=0.01
+        Metrics.observe(h1, 0.05)
+        Metrics.observe(h1, 2.5)  -- 超过最大桶，仅计入 +Inf/count/sum
+
+        local reg1 = Metrics:new({ service = ".agent_1" })
+        reg1:define("req_latency_seconds", "histogram", "Request latency")
+        assert.are.equal(4, reg1:set_histogram("req_latency_seconds", { msg = "Ping" }, h1))
+
+        -- 后续观测不应污染已写入的快照
+        Metrics.observe(h1, 0.002)
+        local exp1 = reg1:export()
+        assert.are.equal(4, exp1[1].samples[1].count)
+
+        local h2 = Metrics.new_histogram({ 0.01, 0.1, 1 })
+        Metrics.observe(h2, 0.5)
+        Metrics.observe(h2, 0.02)
+
+        local reg2 = Metrics:new({ service = ".agent_1" })
+        reg2:set_histogram("req_latency_seconds", { msg = "Ping" }, h2, "Ignored duplicate help")
+
+        local h3 = Metrics.new_histogram({ 0.01, 0.1, 1 })
+        local reg3 = Metrics:new()
+        reg3:set_histogram("empty_latency_seconds", nil, h3, "Empty latency")
+
+        local merged = Metrics.merge({ reg1:export(), reg2, reg3 })
+        local rendered = Metrics.render(merged)
+        local expected = table.concat({
+            "# HELP empty_latency_seconds Empty latency",
+            "# TYPE empty_latency_seconds histogram",
+            'empty_latency_seconds_bucket{le="0.01"} 0',
+            'empty_latency_seconds_bucket{le="0.1"} 0',
+            'empty_latency_seconds_bucket{le="1"} 0',
+            'empty_latency_seconds_bucket{le="+Inf"} 0',
+            "empty_latency_seconds_sum 0",
+            "empty_latency_seconds_count 0",
+            "# HELP req_latency_seconds Request latency",
+            "# TYPE req_latency_seconds histogram",
+            'req_latency_seconds_bucket{msg="Ping",service=".agent_1",le="0.01"} 2',
+            'req_latency_seconds_bucket{msg="Ping",service=".agent_1",le="0.1"} 4',
+            'req_latency_seconds_bucket{msg="Ping",service=".agent_1",le="1"} 5',
+            'req_latency_seconds_bucket{msg="Ping",service=".agent_1",le="+Inf"} 6',
+            'req_latency_seconds_sum{msg="Ping",service=".agent_1"} 3.085',
+            'req_latency_seconds_count{msg="Ping",service=".agent_1"} 6',
+        }, "\n") .. "\n"
+        assert.are.equal(expected, rendered)
+    end)
+
+    it("histogram 校验非法桶边界、观测值、le 标签与合并桶不一致错误", function()
+        -- 非法桶定义
+        assert.has_error(function() Metrics.new_histogram({}) end)
+        assert.has_error(function() Metrics.new_histogram({ 0.1, 0.1 }) end)
+        assert.has_error(function() Metrics.new_histogram({ 0.5, 0.1 }) end)
+        assert.has_error(function() Metrics.new_histogram({ 0.1, math.huge }) end)
+        assert.has_error(function() Metrics.new_histogram({ 0.1, 0 / 0 }) end)
+        assert.has_error(function() Metrics.new_histogram({ [1] = 0.1, [3] = 1 }) end)
+
+        -- 非法观测值
+        local h = Metrics.new_histogram({ 0.1, 1 })
+        assert.has_error(function() Metrics.observe(h, 0 / 0) end)
+        assert.has_error(function() Metrics.observe(h, math.huge) end)
+        assert.has_error(function() Metrics.observe(h, "0.1") end)
+
+        -- 保留标签 le 与同族桶不一致
+        local reg = Metrics:new()
+        assert.has_error(function() reg:set_histogram("h", { le = "0.1" }, h) end)
+        reg:set_histogram("h", { msg = "A" }, h)
+        local h_other = Metrics.new_histogram({ 0.1, 2 })
+        assert.has_error(function() reg:set_histogram("h", { msg = "B" }, h_other) end)
+
+        -- 跨来源合并桶边界不一致断言失败
+        local r1 = Metrics:new()
+        r1:set_histogram("latency", { msg = "A" }, Metrics.new_histogram({ 0.01, 0.1 }))
+        local r2 = Metrics:new()
+        r2:set_histogram("latency", { msg = "A" }, Metrics.new_histogram({ 0.01, 0.5 }))
+        assert.has_error(function()
+            Metrics.merge({ r1:export(), r2:export() })
+        end)
+
+        -- 与 counter/gauge 类型冲突与畸形计数断言失败
+        local rc = Metrics:new()
+        rc:inc("latency")
+        assert.has_error(function()
+            Metrics.merge({ r1:export(), rc:export() })
+        end)
+        assert.has_error(function()
+            Metrics.merge({
+                {
+                    {
+                        name = "bad_hist",
+                        type = "histogram",
+                        samples = {
+                            { labels = {}, bounds = { 0.1 }, counts = { 5 }, count = 2, sum = 0.5 },
+                        },
+                    },
+                },
+            })
+        end)
     end)
 
     it("热更新后 Metrics.new 点调用仍绑定到已加载的最新类表而非候选表", function()

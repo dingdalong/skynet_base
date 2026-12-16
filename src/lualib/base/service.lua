@@ -206,6 +206,32 @@ function Service:collect_builtin_metrics(opts)
             reg:set("skynet_service_tasks", nil, tasks)
         end
     end
+    if type(skynet.stat) == "function" then
+        local ok_cpu, cpu = pcall(skynet.stat, "cpu")
+        if ok_cpu and type(cpu) == "number" and cpu == cpu and cpu ~= math.huge and cpu >= 0 then
+            reg:define(
+                "skynet_service_cpu_seconds_total",
+                "counter",
+                "Total CPU time consumed by the service in seconds"
+            )
+            reg:inc("skynet_service_cpu_seconds_total", nil, cpu)
+        end
+        local ok_msg, messages = pcall(skynet.stat, "message")
+        if
+            ok_msg
+            and type(messages) == "number"
+            and messages == messages
+            and messages ~= math.huge
+            and messages >= 0
+        then
+            reg:define(
+                "skynet_service_messages_total",
+                "counter",
+                "Total number of messages processed by the service"
+            )
+            reg:inc("skynet_service_messages_total", nil, messages)
+        end
+    end
 
     return reg:export()
 end

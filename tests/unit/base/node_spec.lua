@@ -95,6 +95,7 @@ describe("node", function()
                 end,
             },
             ["skynet.manager"] = skynet,
+            ["skynet.memory"] = false,
             skynet = skynet,
             ["rpc"] = {
                 call_no_timeout = function(address, command, params)
@@ -551,6 +552,11 @@ describe("node", function()
 
     it("metrics 命令并行聚合服务指标、跳过调用方并标记 up/down 状态", function()
         local Metrics = require("helper.metrics")
+        package.loaded["skynet.memory"] = {
+            total = function()
+                return 65536
+            end,
+        }
         start()
 
         local requests = {}
@@ -629,12 +635,32 @@ describe("node", function()
         assert.are.equal(4096, mem_by_service[".database"])
         assert.are.equal(8192, mem_by_service[".worker_1"])
         assert.is_true(mem_by_service[".main"] > 0)
+        assert.are.equal("gauge", by_name.skynet_node_memory_bytes.type)
+        assert.same({ { labels = {}, value = 65536 } }, by_name.skynet_node_memory_bytes.samples)
 
         local text = Metrics.render(families)
         local _, type_count = text:gsub("# TYPE skynet_service_memory_bytes gauge", "")
         assert.are.equal(1, type_count)
         local _, jobs_type_count = text:gsub("# TYPE worker_jobs_total counter", "")
         assert.are.equal(1, jobs_type_count)
+
+        -- 模拟 NOUSE_JEMALLOC（memory.total() 返回 0）时回退读取 /proc/self/status VmRSS。
+        package.loaded["skynet.memory"] = {
+            total = function()
+                return 0
+            end,
+        }
+        files["/proc/self/status"] = "Name:\tskynet\nVmRSS:\t   12345 kB\n"
+        requests = {}
+        dispatch(1, 15, "metrics")
+        assert.are.equal(base_error.succ, result[1])
+        local rss_val
+        for _, family in ipairs(result[2]) do
+            if family.name == "skynet_node_memory_bytes" then
+                rss_val = family.samples[1].value
+            end
+        end
+        assert.are.equal(12345 * 1024, rss_val)
 
         -- 支持自定义 timeout_ticks 并校验非法超时参数。
         requests = {}
@@ -660,12 +686,20 @@ describe("node", function()
                     local reg_db = Metrics:new({ service = ".database" })
                     reg_db:define("biz_events_total", "counter", "Business events")
                     reg_db:inc("biz_events_total", nil, 7)
+                    local db_hist = Metrics.new_histogram({ 0.01, 0.1 })
+                    Metrics.observe(db_hist, 0.005)
+                    reg_db:set_histogram("biz_latency_seconds", { op = "save" }, db_hist, "Biz latency")
 
                     local reg_coord = Metrics:new({ service = ".coordinator_1" })
                     reg_coord:define("biz_events_total", "counter", "Business events")
                     reg_coord:inc("biz_events_total", nil, 2)
 
-                    -- .database 健康，.worker_1 畸形指标名，.worker_2 同名指标类型冲突，.coordinator_1 健康，.transport_1 非表
+                    local bad_hist = Metrics.new_histogram({ 0.01, 0.5 })
+                    Metrics.observe(bad_hist, 0.2)
+                    local reg_bad_hist = Metrics:new({ service = ".transport_1" })
+                    reg_bad_hist:set_histogram("biz_latency_seconds", { op = "save" }, bad_hist, "Biz latency")
+
+                    -- .database 健康，.worker_1 畸形指标名，.worker_2 同名指标类型冲突，.coordinator_1 健康，.transport_1 histogram 桶不一致
                     local responses = {
                         { base_error.succ, reg_db:export() },
                         { base_error.succ, { { name = "1bad-metric", type = "gauge", samples = {} } } },
@@ -680,7 +714,7 @@ describe("node", function()
                             },
                         },
                         { base_error.succ, reg_coord:export() },
-                        { base_error.succ, "not-a-table" },
+                        { base_error.succ, reg_bad_hist:export() },
                     }
                     return function()
                         index = index + 1

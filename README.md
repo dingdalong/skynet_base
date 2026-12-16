@@ -94,6 +94,7 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 | `deploy/env-images.sh` | 解析底座预制环境镜像（`auto`/`local`/`pull`/`prebuilt`）、跨项目按 tag 复用及离线导出/导入 |
 | `deploy/check-submodules.sh` | 校验 `3rd/*` 子模块源码齐全 |
 | `../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua` | 校验业务层、中间层与底座之间无同名 Lua 模块冲突 |
+| `../skynet_base/bin/lua ../skynet_base/deploy/healthcheck.lua <port> [path]` | 无 `curl` 运行镜像内通过 `luaposix` 探活本机 `/healthz`（供 compose healthcheck 使用） |
 | `sh ../skynet_base/deploy/stamp-version.sh VERSION` | 校验 `VERSION` 为 `X.Y.Z` 并追加镜像内容 12 位摘要 |
 | `deploy/console.sh <status|stop> [port]` | 连接本地 `debug_console` 查询节点状态或触发关服 |
 | `tools/format_sources.lua` / `tools/check_format.sh` | 支持 `--root <dir>` 对指定仓库根目录格式化与检查换行/尾空白 |

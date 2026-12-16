@@ -11,6 +11,45 @@ local Metrics = require("helper.metrics")
 local DEFAULT_METRICS_TIMEOUT_TICKS = 150
 local DEFAULT_LOG_LEVEL_TIMEOUT_TICKS = 150
 
+---@return number?
+local function read_process_rss_bytes()
+    local file = io.open("/proc/self/status", "rb")
+    if not file then
+        return nil
+    end
+    local ok, content = pcall(file.read, file, "a")
+    file:close()
+    if not ok or type(content) ~= "string" then
+        return nil
+    end
+    local kb = content:match("VmRSS:%s*(%d+)%s*kB")
+    local num = kb and tonumber(kb) or nil
+    if num and num >= 0 then
+        return num * 1024
+    end
+    return nil
+end
+
+---@return number?
+local function read_node_memory_bytes()
+    local total_bytes
+    local ok_mem_mod, skynet_memory = pcall(require, "skynet.memory")
+    if ok_mem_mod and type(skynet_memory) == "table" and type(skynet_memory.total) == "function" then
+        local ok_total, raw = pcall(skynet_memory.total)
+        if ok_total and type(raw) == "number" and raw == raw and raw ~= math.huge and raw >= 0 then
+            total_bytes = raw
+        end
+    end
+    if total_bytes ~= nil and total_bytes > 0 then
+        return total_bytes
+    end
+    local rss = read_process_rss_bytes()
+    if rss ~= nil then
+        return rss
+    end
+    return total_bytes
+end
+
 local NODE_CLOSE_GUARD_MT = {
     __close = function(guard)
         if not guard.finished then
@@ -234,6 +273,15 @@ function Node:metrics(context, opts)
 
     local up_seed = Metrics:new()
     up_seed:define("skynet_service_up", "gauge", "Whether a service responded to metrics scrape (1=up, 0=down)")
+    local node_memory_bytes = read_node_memory_bytes()
+    if node_memory_bytes ~= nil then
+        up_seed:define(
+            "skynet_node_memory_bytes",
+            "gauge",
+            "Total process memory of the Skynet node in bytes"
+        )
+        up_seed:set("skynet_node_memory_bytes", nil, node_memory_bytes)
+    end
     local base_exports = { up_seed:export() }
     if self._runtime then
         base_exports[#base_exports + 1] = self._runtime:collect_builtin_metrics({ service = ".main" })
@@ -409,8 +457,8 @@ function Node:shutdown(_)
                 SERVICE_NAME,
                 "shutdown",
                 ok_close
-                    and "优雅关服失败，保留当前服务与未关闭依赖待人工排查后重试或强杀"
-                    or ("优雅关服异常，保留当前服务与未关闭依赖待人工排查后重试或强杀 err=" .. tostring(res))
+                and "优雅关服失败，保留当前服务与未关闭依赖待人工排查后重试或强杀"
+                or ("优雅关服异常，保留当前服务与未关闭依赖待人工排查后重试或强杀 err=" .. tostring(res))
             )
             return
         end

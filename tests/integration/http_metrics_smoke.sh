@@ -104,6 +104,7 @@ function OpsWorker:ctor()
     self.serial_completed = 0
     self.try_busy = false
     self.bucket_ok = false
+    self.work_latency = Metrics.new_histogram()
 end
 
 function OpsWorker:init()
@@ -154,6 +155,7 @@ function OpsWorker:work(_, key, value)
         skynet.sleep(15)
         self.active_by_key[key] = nil
         self.serial_completed = self.serial_completed + 1
+        Metrics.observe(self.work_latency, 0.015)
         self.bus:emit("job_done", key, value)
         return "done:" .. tostring(value)
     end)
@@ -191,6 +193,7 @@ function OpsWorker:metrics(service_label)
     reg:inc("demo_jobs_total", nil, self.serial_completed)
     reg:define("demo_timer_ticks", "gauge", "Total demo timer ticks observed")
     reg:set("demo_timer_ticks", nil, self.timer_ticks)
+    reg:set_histogram("demo_work_duration_seconds", nil, self.work_latency, "Demo work latency")
     return reg
 end
 
@@ -424,7 +427,7 @@ for line in body.splitlines():
         parts = line.split(" ")
         name, kind = parts[2], parts[3]
         assert name not in type_seen, f"重复的 # TYPE 头: {name}"
-        assert kind in ("counter", "gauge"), line
+        assert kind in ("counter", "gauge", "histogram"), line
         type_seen[name] = kind
     elif line:
         metric_key, raw_val = line.rsplit(" ", 1)
@@ -434,12 +437,32 @@ assert samples.get('skynet_service_up{service=".ops_worker"}') == 1.0, samples
 assert 'skynet_service_up{service=".http_ops"}' not in samples, "Node:metrics 应跳过调用方避免自调用死锁"
 assert samples.get('skynet_service_memory_bytes{service=".main"}', 0) > 0, samples
 assert samples.get('skynet_service_memory_bytes{service=".ops_worker"}', 0) > 0, samples
+assert samples.get('skynet_service_cpu_seconds_total{service=".ops_worker"}', -1) >= 0, samples
+assert samples.get('skynet_service_messages_total{service=".ops_worker"}', 0) >= 2.0, samples
+assert samples.get('skynet_node_memory_bytes', 0) > 0, samples
 assert samples.get('skynet_service_commands_total{command="work",service=".ops_worker"}', 0) >= 2.0, samples
 assert samples.get('demo_jobs_total{service=".ops_worker"}', 0) >= 2.0, samples
 assert samples.get('demo_timer_ticks{service=".ops_worker"}', 0) >= 1.0, samples
+assert samples.get('demo_work_duration_seconds_count{service=".ops_worker"}', 0) >= 2.0, samples
+assert samples.get('demo_work_duration_seconds_bucket{service=".ops_worker",le="+Inf"}', 0) >= 2.0, samples
 assert type_seen.get("demo_jobs_total") == "counter", type_seen
 assert type_seen.get("demo_timer_ticks") == "gauge", type_seen
+assert type_seen.get("demo_work_duration_seconds") == "histogram", type_seen
+assert type_seen.get("skynet_service_cpu_seconds_total") == "counter", type_seen
+assert type_seen.get("skynet_service_messages_total") == "counter", type_seen
+assert type_seen.get("skynet_node_memory_bytes") == "gauge", type_seen
 PY
+
+# 3. 验证 deploy/healthcheck.lua（200 通过、非 200 与未监听端口失败）
+"$base_dir/bin/lua" "$base_dir/deploy/healthcheck.lua" "$http_port"
+if "$base_dir/bin/lua" "$base_dir/deploy/healthcheck.lua" "$http_port" /does-not-exist 2>/dev/null; then
+    printf '%s\n' 'healthcheck.lua 对 404 路径应返回非 0' >&2
+    exit 1
+fi
+if "$base_dir/bin/lua" "$base_dir/deploy/healthcheck.lua" 1 2>/dev/null; then
+    printf '%s\n' 'healthcheck.lua 对未监听端口应返回非 0' >&2
+    exit 1
+fi
 
 touch "$temp_dir/ctrl-app/skynet-stop"
 app_status=0
