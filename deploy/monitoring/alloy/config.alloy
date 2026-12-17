@@ -1,0 +1,204 @@
+// 每台宿主机唯一采集器：主机指标（unix）、容器指标（cAdvisor）、容器日志（Loki）、
+// 带 skynet.metrics.port 标签的 Skynet/游戏节点 /metrics，以及 Alloy 自身存活指标。
+
+prometheus.remote_write "default" {
+  endpoint {
+    url = sys.env("PROMETHEUS_REMOTE_WRITE_URL")
+  }
+}
+
+loki.write "default" {
+  endpoint {
+    url = sys.env("LOKI_PUSH_URL")
+  }
+}
+
+// 统一将主机/容器/自身指标的 instance 标签收敛为主机标识，便于按主机分组与告警关联。
+prometheus.relabel "host_instance" {
+  rule {
+    target_label = "instance"
+    replacement  = coalesce(sys.env("ALLOY_HOST_INSTANCE"), constants.hostname)
+  }
+
+  forward_to = [prometheus.remote_write.default.receiver]
+}
+
+// 1. Alloy 自身指标（供 Prometheus 判定 CollectorDown）
+prometheus.exporter.self "alloy" {}
+
+prometheus.scrape "alloy_self" {
+  targets         = prometheus.exporter.self.alloy.targets
+  job_name        = "alloy"
+  scrape_interval = "15s"
+  forward_to      = [prometheus.relabel.host_instance.receiver]
+}
+
+// 2. 宿主机指标（内置 node_exporter）
+prometheus.exporter.unix "host" {
+  procfs_path = "/host/proc"
+  sysfs_path  = "/sys"
+  rootfs_path = "/rootfs"
+
+  filesystem {
+    mount_points_exclude = "^/(sys|proc|dev|host|etc|rootfs/var/lib/docker/containers|rootfs/var/lib/docker/overlay2|run/credentials)($|/)"
+    fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs)$"
+  }
+}
+
+prometheus.scrape "host" {
+  targets         = prometheus.exporter.unix.host.targets
+  job_name        = "host"
+  scrape_interval = "15s"
+  forward_to      = [prometheus.relabel.host_instance.receiver]
+}
+
+// 3. 容器指标（内置 cAdvisor）
+prometheus.exporter.cadvisor "docker" {
+  docker_host            = "unix:///var/run/docker.sock"
+  docker_only            = true
+  storage_duration       = "5m"
+  store_container_labels = true
+}
+
+prometheus.scrape "cadvisor" {
+  targets         = prometheus.exporter.cadvisor.docker.targets
+  job_name        = "cadvisor"
+  scrape_interval = "15s"
+  forward_to      = [prometheus.relabel.host_instance.receiver]
+}
+
+// 4. Docker 容器发现（共用给 Skynet /metrics 抓取与全容器日志采集）
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+// 4a. 按 Docker 标签自动发现并抓取 Skynet/业务节点 /metrics
+// 容器标签约定：
+//   skynet.metrics.port（必填）: admin HTTP 端口（仅监听容器内网，不映射宿主机）
+//   skynet.metrics.path（可选）: 默认 /metrics
+//   skynet.node（可选）:         节点名，缺省回退 compose_service / 容器名
+discovery.relabel "skynet_metrics" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_skynet_metrics_port"]
+    regex         = "^[0-9]+$"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_network_ip", "__meta_docker_container_label_skynet_metrics_port"]
+    separator     = ":"
+    regex         = "(.+):([0-9]+)"
+    target_label  = "__address__"
+    replacement   = "$1:$2"
+  }
+
+  rule {
+    source_labels = ["__address__"]
+    regex         = "^[^:]+:[0-9]+$"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_skynet_metrics_path"]
+    regex         = "(.+)"
+    target_label  = "__metrics_path__"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "node"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(.+)"
+    target_label  = "node"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_skynet_node"]
+    regex         = "(.+)"
+    target_label  = "node"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["node"]
+    regex         = "(.+)"
+    target_label  = "instance"
+    replacement   = "$1"
+  }
+
+  rule {
+    target_label = "host"
+    replacement  = coalesce(sys.env("ALLOY_HOST_INSTANCE"), constants.hostname)
+  }
+}
+
+prometheus.scrape "skynet" {
+  targets         = discovery.relabel.skynet_metrics.output
+  job_name        = "skynet"
+  scrape_interval = "15s"
+  scrape_timeout  = "10s"
+  forward_to      = [prometheus.remote_write.default.receiver]
+}
+
+// 4b. 采集宿主机上全部容器的 stdout/stderr 日志 -> Loki
+// 标签严格限定为有界集合：container、compose_service、kind(audit|alert|log)
+discovery.relabel "docker_logs" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(.+)"
+    target_label  = "compose_service"
+    replacement   = "$1"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.docker_logs.output
+  relabel_rules = discovery.relabel.docker_logs.rules
+  forward_to    = [loki.process.classify_logs.receiver]
+}
+
+loki.process "classify_logs" {
+  stage.static_labels {
+    values = {
+      kind = "log",
+    }
+  }
+
+  stage.regex {
+    expression = "^(?:\\[:[0-9a-fA-F]+\\]\\s+)?\\[(?P<matched_kind>audit|alert)\\]\\s"
+  }
+
+  stage.labels {
+    values = {
+      kind = "matched_kind",
+    }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}

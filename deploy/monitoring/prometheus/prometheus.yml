@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
+rule_files:
+  - /etc/prometheus/rules/base/*.yml
+  - /etc/prometheus/rules/project/*.yml
+
+# Prometheus 仅通过 --web.enable-remote-write-receiver 接收各主机 Alloy 推送的指标，不主动抓取目标。
+scrape_configs: []

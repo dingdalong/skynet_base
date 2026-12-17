@@ -1,0 +1,89 @@
+groups:
+  - name: host-and-containers
+    rules:
+      - alert: CollectorDown
+        expr: |
+          (max by (instance) (present_over_time(alloy_build_info[10m] offset 2m)))
+          unless
+          (max by (instance) (present_over_time(alloy_build_info[2m])))
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "主机采集器 Alloy 掉线 ({{ $labels.instance }})"
+          description: "主机 {{ $labels.instance }} 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
+
+      - alert: HostDiskSpaceLow
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
+            /
+            (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
+          ) < 0.15
+          and
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
+            /
+            (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
+          ) >= 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机磁盘可用空间低于 15% ({{ $labels.instance }} {{ $labels.mountpoint }})"
+          description: "主机 {{ $labels.instance }} 挂载点 {{ $labels.mountpoint }} 可用空间不足 15%（当前 {{ $value | humanizePercentage }}）。"
+
+      - alert: HostDiskSpaceLow
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
+            /
+            (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
+          ) < 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "主机磁盘可用空间低于 5% ({{ $labels.instance }} {{ $labels.mountpoint }})"
+          description: "主机 {{ $labels.instance }} 挂载点 {{ $labels.mountpoint }} 可用空间不足 5%（当前 {{ $value | humanizePercentage }}），请立即清理或扩容。"
+
+      - alert: HostMemoryLow
+        expr: (node_memory_MemAvailable_bytes / (node_memory_MemTotal_bytes > 0)) < 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机可用内存低于 10% ({{ $labels.instance }})"
+          description: "主机 {{ $labels.instance }} 可用内存持续 5 分钟低于 10%（当前 {{ $value | humanizePercentage }}）。"
+
+      - alert: HostCpuHigh
+        expr: (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机 CPU 使用率过高 ({{ $labels.instance }})"
+          description: "主机 {{ $labels.instance }} CPU 使用率持续 10 分钟高于 90%（当前 {{ $value | humanizePercentage }}）。"
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          (
+            container_memory_working_set_bytes{name!=""}
+            /
+            (container_spec_memory_limit_bytes{name!=""} > 0 and container_spec_memory_limit_bytes{name!=""} < 1e15)
+          ) > 0.90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "容器内存接近上限 ({{ $labels.instance }} {{ $labels.name }})"
+          description: "容器 {{ $labels.name }} 工作集内存持续 5 分钟超过上限 90%（当前 {{ $value | humanizePercentage }}）。"
+
+      - alert: ContainerRestarted
+        expr: changes(container_start_time_seconds{name!=""}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "容器近期发生重启 ({{ $labels.instance }} {{ $labels.name }})"
+          description: "容器 {{ $labels.name }} 在过去 10 分钟内启动时间发生变化，发生过重启。"

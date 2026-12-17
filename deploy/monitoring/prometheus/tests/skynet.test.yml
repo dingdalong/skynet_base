@@ -1,0 +1,65 @@
+rule_files:
+  - ../rules/skynet.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="skynet",instance="node-a"}'
+        values: '1 0 0 0'
+      - series: 'up{job="skynet",instance="node-b"}'
+        values: '1 1 1 1'
+      - series: 'skynet_service_up{instance="node-b",service=".worker_1"}'
+        values: '1 0 0 0'
+      - series: 'skynet_service_up{instance="node-b",service=".worker_2"}'
+        values: '1 1 1 1'
+      - series: 'skynet_service_cpu_seconds_total{instance="node-b",service=".hot"}'
+        values: '0+54x12'
+      - series: 'skynet_service_cpu_seconds_total{instance="node-b",service=".cool"}'
+        values: '0+12x12'
+      - series: 'skynet_service_mqlen{instance="node-b",service=".busy"}'
+        values: '0 1500 1600 1700 1800'
+      - series: 'skynet_service_mqlen{instance="node-b",service=".idle"}'
+        values: '0 100 200 50 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: skynet
+              instance: node-a
+            exp_annotations:
+              summary: "Skynet 节点指标抓取失败 (node-a)"
+              description: "Alloy 抓取节点 node-a 的 /metrics 连续 1 分钟返回 up=0，请检查容器存活与 admin 端口。"
+      - eval_time: 3m
+        alertname: SkynetServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: node-b
+              service: .worker_1
+            exp_annotations:
+              summary: "Skynet 服务未响应指标采集 (node-b .worker_1)"
+              description: "节点 node-b 上的服务 .worker_1 连续 1 分钟未响应 metrics 采集或指标异常。"
+      - eval_time: 10m
+        alertname: SkynetServiceCpuSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: node-b
+              service: .hot
+            exp_annotations:
+              summary: "Skynet 单服务 CPU 饱和 (node-b .hot)"
+              description: "节点 node-b 上的服务 .hot 单核 CPU 使用率持续 5 分钟超过 85%（当前 90%）。"
+      - eval_time: 4m
+        alertname: SkynetMailboxBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: node-b
+              service: .busy
+            exp_annotations:
+              summary: "Skynet 服务消息队列积压 (node-b .busy)"
+              description: "节点 node-b 上的服务 .busy mqlen 持续 2 分钟超过 1000（当前 1800）。"

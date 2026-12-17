@@ -21,6 +21,8 @@
 | [配置加载、MongoDB 与 Redis 访问](docs/config-and-database.md) | 接入 `config.loader` 配置与 `secret_file`/`runtime.log_level` 校验、通过 `.database` 读写/建索引，或通过 `.redis` 与 `helper.redis_lock` 使用 Redis 缓存与分布式锁 |
 | [集群通信与网络层](docs/network.md) | 配置必填 `cluster.auth`（`"none"` 或 `"allowlist"`）、统一本地/跨节点 `network.rpc`（含 `select_call` 与非让出 `send`）、大小包保序与断连重连 |
 | [通用工具库、原生 C 扩展与测试脚手架](docs/helpers-native-and-testing.md) | 查 `helper/*`（加密/HMAC/哈希/定时器/按键队列/令牌桶/事件总线/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、构建校验脚本、`testkit/*` 与 `project.mk` |
+| [通用监控栈与接入约定](docs/monitoring.md) | 部署或接入 Prometheus/Loki/Alertmanager/Grafana/Alloy 三层监控栈、Docker 标签自动发现、规则/看板目录与日志轮转约定 |
+| [现场排障手册（看板与控制台联动）](docs/diagnostics.md) | 按「卡了 / 慢了 / 内存涨了 / 磁盘满了」联动看板、`skynet-console` 命令与 `docker system df` 快速定位问题 |
 | [最小三层起手骨架](examples/minimal/README.md) | 新建业务仓库（如游戏服/独立平台）时直接复制起步，含第 2 层领域中间层与第 3 层节点完整示例 |
 
 ---
@@ -105,10 +107,11 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 ## 五、自检、测试与高频排障
 
 ```bash
-make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟、起手骨架与格式检查，与 CI 一致）
+make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟、起手骨架、监控校验与格式检查，与 CI 一致）
 make test                                                          # 底座离线 Busted 单元测试
 make test-integration                                              # 底座 8 项 Skynet 真实进程集成冒烟
 make test-example                                                  # 验证最小三层起手骨架（运行冒烟与示例镜像构建）
+make monitor-check                                                 # 校验通用监控栈配置、告警规则单测、Alloy/Loki 与看板 JSON
 make check-format                                                  # 检查底座格式与换行规范
 make check-sdk                                                     # 底座文档覆盖、SB-* 经验与纯净度门禁
 ```

@@ -1,0 +1,120 @@
+rule_files:
+  - ../rules/host.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # CollectorDown: host-dead 曾有 Alloy 指标，在第 6 分钟后停止上报；host-ok 持续上报
+      - series: 'alloy_build_info{instance="host-dead",version="1.0"}'
+        values: '1 1 1 1 1 1 _ _ _ _ _ _'
+      - series: 'alloy_build_info{instance="host-ok",version="1.0"}'
+        values: '1x12'
+
+      # HostDiskSpaceLow: /data 10% (warning), /var 3% (critical), /tmp tmpfs 1% (应被排除)
+      - series: 'node_filesystem_size_bytes{instance="host-a",mountpoint="/data",fstype="ext4"}'
+        values: '1000x15'
+      - series: 'node_filesystem_avail_bytes{instance="host-a",mountpoint="/data",fstype="ext4"}'
+        values: '100x15'
+      - series: 'node_filesystem_size_bytes{instance="host-a",mountpoint="/var",fstype="ext4"}'
+        values: '1000x15'
+      - series: 'node_filesystem_avail_bytes{instance="host-a",mountpoint="/var",fstype="ext4"}'
+        values: '30x15'
+      - series: 'node_filesystem_size_bytes{instance="host-a",mountpoint="/tmp",fstype="tmpfs"}'
+        values: '1000x15'
+      - series: 'node_filesystem_avail_bytes{instance="host-a",mountpoint="/tmp",fstype="tmpfs"}'
+        values: '10x15'
+
+      # HostMemoryLow: 5% 可用
+      - series: 'node_memory_MemTotal_bytes{instance="host-a"}'
+        values: '1000x15'
+      - series: 'node_memory_MemAvailable_bytes{instance="host-a"}'
+        values: '50x15'
+
+      # HostCpuHigh: idle rate = 0.05 -> CPU = 95%
+      - series: 'node_cpu_seconds_total{instance="host-a",cpu="0",mode="idle"}'
+        values: '0+3x18'
+
+      # ContainerMemoryNearLimit: limited=95% 应告警；unlimited=limit=0 不告警
+      - series: 'container_memory_working_set_bytes{instance="host-a",name="limited"}'
+        values: '950x15'
+      - series: 'container_spec_memory_limit_bytes{instance="host-a",name="limited"}'
+        values: '1000x15'
+      - series: 'container_memory_working_set_bytes{instance="host-a",name="unlimited"}'
+        values: '950x15'
+      - series: 'container_spec_memory_limit_bytes{instance="host-a",name="unlimited"}'
+        values: '0x15'
+
+      # ContainerRestarted: restarted 容器 start_time 跳变，steady 不变
+      - series: 'container_start_time_seconds{instance="host-a",name="restarted"}'
+        values: '1000 1000 1000 2000 2000 2000'
+      - series: 'container_start_time_seconds{instance="host-a",name="steady"}'
+        values: '1000 1000 1000 1000 1000 1000'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CollectorDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: host-dead
+            exp_annotations:
+              summary: "主机采集器 Alloy 掉线 (host-dead)"
+              description: "主机 host-dead 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
+      - eval_time: 6m
+        alertname: HostDiskSpaceLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a
+              mountpoint: /data
+              fstype: ext4
+            exp_annotations:
+              summary: "主机磁盘可用空间低于 15% (host-a /data)"
+              description: "主机 host-a 挂载点 /data 可用空间不足 15%（当前 10%）。"
+          - exp_labels:
+              severity: critical
+              instance: host-a
+              mountpoint: /var
+              fstype: ext4
+            exp_annotations:
+              summary: "主机磁盘可用空间低于 5% (host-a /var)"
+              description: "主机 host-a 挂载点 /var 可用空间不足 5%（当前 3%），请立即清理或扩容。"
+      - eval_time: 6m
+        alertname: HostMemoryLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a
+            exp_annotations:
+              summary: "主机可用内存低于 10% (host-a)"
+              description: "主机 host-a 可用内存持续 5 分钟低于 10%（当前 5%）。"
+      - eval_time: 15m
+        alertname: HostCpuHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a
+            exp_annotations:
+              summary: "主机 CPU 使用率过高 (host-a)"
+              description: "主机 host-a CPU 使用率持续 10 分钟高于 90%（当前 95%）。"
+      - eval_time: 6m
+        alertname: ContainerMemoryNearLimit
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a
+              name: limited
+            exp_annotations:
+              summary: "容器内存接近上限 (host-a limited)"
+              description: "容器 limited 工作集内存持续 5 分钟超过上限 90%（当前 95%）。"
+      - eval_time: 4m
+        alertname: ContainerRestarted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-a
+              name: restarted
+            exp_annotations:
+              summary: "容器近期发生重启 (host-a restarted)"
+              description: "容器 restarted 在过去 10 分钟内启动时间发生变化，发生过重启。"

@@ -1,0 +1,38 @@
+groups:
+  - name: skynet-base
+    rules:
+      - alert: TargetDown
+        expr: up{job="skynet"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Skynet 节点指标抓取失败 ({{ $labels.instance }})"
+          description: "Alloy 抓取节点 {{ $labels.instance }} 的 /metrics 连续 1 分钟返回 up=0，请检查容器存活与 admin 端口。"
+
+      - alert: SkynetServiceDown
+        expr: skynet_service_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Skynet 服务未响应指标采集 ({{ $labels.instance }} {{ $labels.service }})"
+          description: "节点 {{ $labels.instance }} 上的服务 {{ $labels.service }} 连续 1 分钟未响应 metrics 采集或指标异常。"
+
+      - alert: SkynetServiceCpuSaturated
+        expr: rate(skynet_service_cpu_seconds_total[5m]) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Skynet 单服务 CPU 饱和 ({{ $labels.instance }} {{ $labels.service }})"
+          description: "节点 {{ $labels.instance }} 上的服务 {{ $labels.service }} 单核 CPU 使用率持续 5 分钟超过 85%（当前 {{ $value | humanizePercentage }}）。"
+
+      - alert: SkynetMailboxBacklog
+        expr: skynet_service_mqlen > 1000
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Skynet 服务消息队列积压 ({{ $labels.instance }} {{ $labels.service }})"
+          description: "节点 {{ $labels.instance }} 上的服务 {{ $labels.service }} mqlen 持续 2 分钟超过 1000（当前 {{ $value }}）。"

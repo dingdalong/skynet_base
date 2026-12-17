@@ -1,0 +1,22 @@
+apiVersion: 1
+
+providers:
+  - name: skynet-base
+    orgId: 1
+    folder: Skynet
+    type: file
+    disableDeletion: false
+    editable: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards/base
+
+  - name: project
+    orgId: 1
+    folder: Project
+    type: file
+    disableDeletion: false
+    editable: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards/project

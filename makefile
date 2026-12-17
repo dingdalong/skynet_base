@@ -30,7 +30,7 @@ FORMAT_RUN = $(DEV_RUN) --network none --user "$$(id -u):$$(id -g)" -e HOME=/tmp
 	export-env import-env dev-shell \
 	test test-protobuf-shared test-hotfix-runtime test-service-runtime \
 	test-shutdown-runtime test-hotfix-watch test-cluster-auth test-http-metrics \
-	test-console-runtime test-example test-integration \
+	test-console-runtime test-example test-integration monitor-check \
 	format format-changed check-format check
 
 help:
@@ -45,6 +45,7 @@ help:
 		"  make test             运行底座离线 Busted 单元测试" \
 		"  make test-integration 运行底座 8 项 Skynet 集成冒烟测试" \
 		"  make test-example     验证最小三层起手骨架（运行冒烟与离线示例镜像构建）" \
+		"  make monitor-check    校验通用监控栈配置、告警规则单测、Alloy/Loki 与看板 JSON" \
 		"  make check-format     检查底座源码与配置文件格式" \
 		"  make check            执行底座完整门禁（与 GitHub Actions CI 一致）"
 
@@ -140,6 +141,9 @@ test-example: $(RUNTIME_IMAGE_DEP) $(DEV_IMAGE_DEP)
 test-integration: $(DEV_IMAGE_DEP)
 	@$(MAKE) DEV_IMAGE_DEP= test-protobuf-shared test-hotfix-runtime test-service-runtime test-shutdown-runtime test-hotfix-watch test-cluster-auth test-http-metrics test-console-runtime
 
+monitor-check:
+	@sh deploy/monitoring/check.sh
+
 format: $(FORMAT_IMAGE_DEP)
 	@$(FORMAT_RUN) lua tools/format_sources.lua --root "$(BASE_ROOT)" --scope "$(SCOPE)"
 
@@ -151,4 +155,4 @@ check-format: $(FORMAT_IMAGE_DEP)
 	@$(FORMAT_RUN) bash tools/check_format.sh --root "$(BASE_ROOT)"
 
 check: check-sdk images dev-image formatter-image
-	@$(MAKE) RUNTIME_IMAGE_DEP= DEV_IMAGE_DEP= FORMAT_IMAGE_DEP= test test-integration test-example check-format
+	@$(MAKE) RUNTIME_IMAGE_DEP= DEV_IMAGE_DEP= FORMAT_IMAGE_DEP= test test-integration test-example monitor-check check-format

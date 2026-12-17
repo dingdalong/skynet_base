@@ -207,6 +207,9 @@ cmd_export() {
 
     for extra in "$@"; do
         [ -n "$extra" ] || continue
+        case " $image_list " in
+            *" $extra "*) continue ;;
+        esac
         if ! docker image inspect "$extra" >/dev/null 2>&1 || \
             { [ -n "${EXPORT_PLATFORM:-}" ] && [ "$(image_platform "$extra")" != "$EXPORT_PLATFORM" ]; }; then
             if is_truthy "${OFFLINE:-0}" || [ "$BASE_MODE" = "prebuilt" ]; then
@@ -221,6 +224,35 @@ cmd_export() {
         fi
         image_list="${image_list} ${extra}"
     done
+
+    mon_env="$BASE_DIR/deploy/monitoring/images.env"
+    if [ "${ENV_INCLUDE_MONITORING:-1}" != "0" ] && [ -f "$mon_env" ]; then
+        while IFS= read -r line; do
+            case "$line" in
+                ""|\#*) continue ;;
+                *_IMAGE=*)
+                    mon_img=${line#*=}
+                    [ -n "$mon_img" ] || continue
+                    case " $image_list " in
+                        *" $mon_img "*) continue ;;
+                    esac
+                    if ! docker image inspect "$mon_img" >/dev/null 2>&1 || \
+                        { [ -n "${EXPORT_PLATFORM:-}" ] && [ "$(image_platform "$mon_img")" != "$EXPORT_PLATFORM" ]; }; then
+                        if is_truthy "${OFFLINE:-0}" || [ "$BASE_MODE" = "prebuilt" ]; then
+                            printf '缺少待导出的监控镜像：%s\n' "$mon_img" >&2
+                            exit 1
+                        fi
+                        if [ -n "${EXPORT_PLATFORM:-}" ]; then
+                            docker pull --platform "$EXPORT_PLATFORM" "$mon_img"
+                        else
+                            docker pull "$mon_img"
+                        fi
+                    fi
+                    image_list="${image_list} ${mon_img}"
+                    ;;
+            esac
+        done < "$mon_env"
+    fi
 
     out_dir=$(dirname "$output")
     mkdir -p "$out_dir"
