@@ -19,7 +19,48 @@
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
   "id": null,
-  "links": [],
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": ["skynet"],
+      "targetBlank": false,
+      "title": "监控看板",
+      "type": "dashboards"
+    },
+    {
+      "asDropdown": false,
+      "icon": "bolt",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "告警规则与状态",
+      "type": "link",
+      "url": "/alerting/list"
+    },
+    {
+      "asDropdown": false,
+      "icon": "doc",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "告警静默",
+      "type": "link",
+      "url": "/alerting/silences"
+    },
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Loki 日志探索",
+      "type": "link",
+      "url": "/explore?schemaVersion=1&panes=%7B%22loki%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22expr%22%3A%22%7Bcontainer%3D~%5C%22.%2B%5C%22%7D%22%7D%5D%7D%7D"
+    }
+  ],
   "panels": [
     {
       "collapsed": false,
@@ -69,8 +110,9 @@
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": {
-          "min": 0,
-          "max": 1,
+          "mappings": [
+            { "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "UP" } }, "type": "value" }
+          ],
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -84,8 +126,11 @@
       "gridPos": { "h": 6, "w": 6, "x": 6, "y": 1 },
       "id": 3,
       "options": {
-        "legend": { "displayMode": "list", "placement": "bottom" },
-        "tooltip": { "mode": "multi" }
+        "colorMode": "background",
+        "graphMode": "none",
+        "orientation": "auto",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "auto"
       },
       "targets": [
         {
@@ -96,7 +141,7 @@
         }
       ],
       "title": "服务存活（skynet_service_up）",
-      "type": "timeseries"
+      "type": "stat"
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },

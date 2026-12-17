@@ -16,7 +16,7 @@
 ../skynet_base/3rd/skynet-console/bin/skynet-console -p 18000
 ```
 
-> `skynet_console` 仅监听 `127.0.0.1` 且不提供 `kill` 等破坏性命令；每个对服务调用均带超时，超时的服务直接标为 `no response`（本身即是卡死信号）。需要提工单或留存现场时，优先执行 `diagnose` 一次性抓取完整快照。
+> `skynet_console` 仅监听 `127.0.0.1` 且不提供 `kill` 等破坏性命令；单服务过载隔离：Skynet 中 `debug` 协议与业务消息共享服务 FIFO 信箱，因此 `list` 仅读 `.launcher` 内存表加尽力而为短超时名称映射、绝不触碰业务服务信箱；`top` / `stat` / `mem` / `diagnose` 直接由控制台并发带超时探测（绕过 `.launcher STAT/MEM` 扇出），`top` 与 `diagnose` 对 `STAT` 已无响应的服务跳过后续 `MEM` 与 `TASK` 探测并置顶标为 `no response`（本身即是过载/卡死信号）。只有当节点全部 Skynet 工作线程同时被同步死循环占满时，控制台与 `.launcher` 才会一起停顿，此时可直接结合宿主机容器日志（Loki）中的 `skynet_monitor` 死循环告警定位。需要提工单或留存现场时，优先执行 `diagnose` 一次性抓取完整快照。
 
 ---
 

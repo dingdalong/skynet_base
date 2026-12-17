@@ -19,7 +19,48 @@
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
   "id": null,
-  "links": [],
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": ["skynet"],
+      "targetBlank": false,
+      "title": "监控看板",
+      "type": "dashboards"
+    },
+    {
+      "asDropdown": false,
+      "icon": "bolt",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "告警规则与状态",
+      "type": "link",
+      "url": "/alerting/list"
+    },
+    {
+      "asDropdown": false,
+      "icon": "doc",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "告警静默",
+      "type": "link",
+      "url": "/alerting/silences"
+    },
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Loki 日志探索",
+      "type": "link",
+      "url": "/explore?schemaVersion=1&panes=%7B%22loki%22%3A%7B%22datasource%22%3A%22loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22expr%22%3A%22%7Bcontainer%3D~%5C%22.%2B%5C%22%7D%22%7D%5D%7D%7D"
+    }
+  ],
   "panels": [
     {
       "collapsed": false,
@@ -109,7 +150,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "node_filesystem_avail_bytes{instance=~\"$instance\",fstype!~\"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?\"} / (node_filesystem_size_bytes{instance=~\"$instance\",fstype!~\"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?\"} > 0)",
+          "expr": "bottomk(15, (node_filesystem_avail_bytes{instance=~\"$instance\",fstype!~\"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?\"} / (node_filesystem_size_bytes{instance=~\"$instance\",fstype!~\"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?\"} > 0)) and on (instance, device, mountpoint) (node_filesystem_readonly == 0))",
           "legendFormat": "{{instance}} {{mountpoint}}",
           "refId": "A"
         }
@@ -356,7 +397,7 @@
   ],
   "refresh": "15s",
   "schemaVersion": 39,
-  "tags": ["skynet-base", "host", "docker"],
+  "tags": ["skynet", "skynet-base", "host", "docker"],
   "templating": {
     "list": [
       {

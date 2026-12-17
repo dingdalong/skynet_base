@@ -10,7 +10,7 @@
 | 宿主机采集端（Grafana Alloy） | 每台宿主机唯一采集器：主机指标、容器指标、容器日志、自动发现 `/metrics` 与自身存活指标 | [compose.agent.yaml](../deploy/monitoring/compose.agent.yaml) · [config.alloy](../deploy/monitoring/alloy/config.alloy) |
 | 镜像版本钉死清单 | 供 compose 与 `deploy/env-images.sh export` 共用 | [images.env](../deploy/monitoring/images.env) |
 | 通用告警规则与单测 | Skynet 与主机/容器告警及 `promtool test rules` 用例 | [skynet.yml](../deploy/monitoring/prometheus/rules/skynet.yml) · [host.yml](../deploy/monitoring/prometheus/rules/host.yml) |
-| 通用看板 | 「主机与容器」与「Skynet 节点」预置 Grafana 看板 | [host-containers.json](../deploy/monitoring/grafana/dashboards/host-containers.json) · [skynet-node.json](../deploy/monitoring/grafana/dashboards/skynet-node.json) |
+| 通用看板 | 「监控总览（默认首页）」「主机与容器」与「Skynet 节点」预置 Grafana 看板 | [overview.json](../deploy/monitoring/grafana/dashboards/overview.json) · [host-containers.json](../deploy/monitoring/grafana/dashboards/host-containers.json) · [skynet-node.json](../deploy/monitoring/grafana/dashboards/skynet-node.json) |
 | 离线校验门禁 | 容器内 `--network none` 校验配置、规则单测、Alloy、Loki 与看板 JSON | [check.sh](../deploy/monitoring/check.sh) |
 
 ---
@@ -25,7 +25,7 @@
 
 监控栈按两种部署角色拆分为独立 compose 文件，生产环境可分机部署，本地开发可在同机 `include` 联启：
 
-- **中心端（`compose.center.yaml`）**：全局一套 Prometheus、Alertmanager、Loki、Grafana。Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载配置请发送 `SIGHUP`），并配置时间与体积双上限防写满磁盘；监听绑定地址默认 `127.0.0.1`，多机部署时通过 `CENTER_BIND_HOST`（或按服务分别设置 `PROMETHEUS_BIND_HOST` / `LOKI_BIND_HOST` / `ALERTMANAGER_BIND_HOST` / `GRAFANA_BIND_HOST`）改为内网网卡 IP 并配合安全组放行；`GRAFANA_ADMIN_PASSWORD` 为必填项（未配置即启动失败，无默认弱口令）。Alertmanager 默认配置空接收器 `"null"`（按 `alertname` 与 `instance` 分组，`critical` 抑制同维度 `warning`，`CollectorDown` 按 `host` 抑制该主机上的 `TargetMissing`），后续接入飞书/钉钉只需替换接收器配置。
+- **中心端（`compose.center.yaml`）**：全局一套 Prometheus、Alertmanager、Loki、Grafana。**日常运维统一访问 Grafana 一个 Web 入口**（默认首页通过 `GF_USERS_HOME_PAGE` 直达「监控总览」看板，顶部导航串联所有带 `skynet` 标签的底座与项目看板、内置告警规则/静默管理与 Loki 日志流；Prometheus `/alerts` 与 Alertmanager 为底层辅助入口，Loki 为无网页界面的纯 HTTP 日志 API，根路径 `/` 固定返回 404，探活使用 `/ready`）。Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载配置请发送 `SIGHUP`），并配置时间与体积双上限防写满磁盘；监听绑定地址默认 `127.0.0.1`，多机部署时通过 `CENTER_BIND_HOST`（或按服务分别设置 `PROMETHEUS_BIND_HOST` / `LOKI_BIND_HOST` / `ALERTMANAGER_BIND_HOST` / `GRAFANA_BIND_HOST`）改为内网网卡 IP 并配合安全组放行；`GRAFANA_ADMIN_PASSWORD` 为必填项（未配置即启动失败，无默认弱口令）。Alertmanager 默认配置空接收器 `"null"`（按 `alertname` 与 `instance` 分组，`critical` 抑制同维度 `warning`，`CollectorDown` 按 `host` 抑制该主机上的 `TargetMissing`），后续接入飞书/钉钉只需替换接收器配置。
 - **采集端（`compose.agent.yaml`）**：每台跑 Docker 的宿主机（包括业务机、数据库机与监控中心机自身）部署一个独立 Alloy 容器。采用 `network_mode: host`、`pid: host` 与 `cgroup: host`（确保 Linux cgroup v2 宿主机上内置 cAdvisor 能读取同机容器指标），只读挂载宿主机 `/`、`/proc`、`/sys`、`/var/lib/docker` 与 `/var/run/docker.sock`（加具名卷保存指标 `remote_write` WAL 与容器日志读取位点），自身 HTTP 端口仅监听 `127.0.0.1`；通过环境变量 `PROMETHEUS_REMOTE_WRITE_URL` 与 `LOKI_PUSH_URL` 指向中心端。
 
 > **安全边界**：挂载 `/var/run/docker.sock` 权限等价宿主机 root，因此 Alloy 按可信基础设施管理——镜像版本在 `images.env` 钉死，除上述只读挂载与自身状态卷外不增加额外宿主机挂载。
