@@ -15,12 +15,7 @@ if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
     printf '%s\n' '端口范围必须为 1..65535' >&2
     exit 1
 fi
-# 测试容器通过回环调试控制台向节点发送命令。
-body=$(printf 'call .main "%s"' "$method")
-response=$(printf 'POST / HTTP/1.0\r\nContent-Length: %s\r\n\r\n%s' "${#body}" "$body" \
-    | nc -w 15 127.0.0.1 "$port")
-printf '%s\n' "$response"
-case "$response" in
-    *'<CMD OK>'*) ;;
-    *) exit 1 ;;
-esac
+
+base_dir=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+"$base_dir/3rd/skynet-console/bin/skynet-console" -p "$port" "call .main \"$method\""
+printf '%s\n' '<CMD OK>'

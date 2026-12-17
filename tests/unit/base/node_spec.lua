@@ -199,13 +199,21 @@ describe("node", function()
         assert.same({}, exits)
     end)
 
-    it("配置 debug_console_port 时启动调试控制台且不加入 services 列表", function()
+    it("配置 debug_console_port 时启动 skynet_console 且不加入 services 列表，支持 list_services", function()
         package.loaded["etc.cfg"].runtime.debug_console_port = 18001
         start()
-        assert.same({ "debug_console", "127.0.0.1", 18001 }, launched[1])
+        assert.same({ "skynet_console", "127.0.0.1", 18001, "registry=.main" }, launched[1])
         assert.are.equal(6, #instance.services)
         for _, service in ipairs(instance.services) do
-            assert.are_not.equal("debug_console", service.name)
+            assert.are_not.equal("skynet_console", service.name)
+        end
+
+        dispatch(1, 9, "list_services")
+        assert.are.equal(base_error.succ, result[1])
+        local map = result[2]
+        assert.are.equal(".main", map["1"])
+        for _, service in ipairs(instance.services) do
+            assert.are.equal(service.name, map[tostring(service.address)])
         end
     end)
 

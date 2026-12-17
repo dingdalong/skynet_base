@@ -61,10 +61,14 @@ for index = 1, #layers do
 end
 
 layer_roots = roots_joined
-luaservice = layer_services .. skynet_root .. "service/?.lua;" .. norm_base .. "src/service/init.lua;"
+luaservice = layer_services
+    .. skynet_root .. "service/?.lua;"
+    .. norm_base .. "3rd/skynet-console/service/?.lua;"
+    .. norm_base .. "src/service/init.lua;"
 lualoader = skynet_root .. "lualib/loader.lua"
 lua_path = skynet_root .. "lualib/?.lua;" .. skynet_root .. "lualib/?/init.lua;"
     .. extra_lua_path
     .. layer_lua_paths
+    .. norm_base .. "3rd/skynet-console/lualib/?.lua;" .. norm_base .. "3rd/skynet-console/lualib/?/init.lua;"
     .. norm_base .. "3rd/lua-protobuf/?.lua;" .. norm_base .. "3rd/lua-protobuf/?/init.lua"
 lua_cpath = skynet_root .. "luaclib/?.so;" .. layer_cpaths:gsub(";$", "")

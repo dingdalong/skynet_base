@@ -16,3 +16,6 @@
 [submodule "3rd/luautf8"]
 	path = 3rd/luautf8
 	url = https://github.com/starwing/luautf8.git
+[submodule "3rd/skynet-console"]
+	path = 3rd/skynet-console
+	url = https://github.com/dingdalong/skynet-console.git

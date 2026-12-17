@@ -93,6 +93,7 @@ Node.commands = {
     shutdown = true,
     metrics = true,
     set_log_level = true,
+    list_services = true,
 }
 
 function Node:ctor()
@@ -162,7 +163,7 @@ function Node:init(start_services)
         os.remove(self.control_dir .. "/" .. name)
     end
     if config.runtime.debug_console_port then
-        skynet.newservice("debug_console", "127.0.0.1", config.runtime.debug_console_port)
+        skynet.newservice("skynet_console", "127.0.0.1", config.runtime.debug_console_port, "registry=.main")
     end
     start_services(self)
     self.hotfix_watch = HotfixWatch:new(self)
@@ -230,6 +231,18 @@ function Node:status()
         )
     end
     return table.concat(lines, "\n")
+end
+
+---返回全节点已注册服务的地址到注册名映射（供 skynet_console 解析友好服务名）。
+---@return table<string, string>
+function Node:list_services()
+    local result = {
+        [skynet.address(skynet.self())] = ".main",
+    }
+    for _, service in ipairs(self.services) do
+        result[skynet.address(service.address)] = service.name
+    end
+    return result
 end
 
 ---并行聚合全节点已注册服务的结构化指标，跳过调用方避免自调用死锁。

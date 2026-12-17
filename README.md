@@ -96,7 +96,8 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 | `../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua` | 校验业务层、中间层与底座之间无同名 Lua 模块冲突 |
 | `../skynet_base/bin/lua ../skynet_base/deploy/healthcheck.lua <port> [path]` | 无 `curl` 运行镜像内通过 `luaposix` 探活本机 `/healthz`（供 compose healthcheck 使用） |
 | `sh ../skynet_base/deploy/stamp-version.sh VERSION` | 校验 `VERSION` 为 `X.Y.Z` 并追加镜像内容 12 位摘要 |
-| `deploy/console.sh <status|stop> [port]` | 连接本地 `debug_console` 查询节点状态或触发关服 |
+| `deploy/console.sh <status|stop> [port]` | `3rd/skynet-console` 客户端薄封装，查询节点状态或触发关服 |
+| `3rd/skynet-console/bin/skynet-console [-p 端口] [-w 秒] [命令]` | 连接本地 `skynet_console` 执行 `list`/`top`/`task`/`diagnose` 等现场诊断命令或进入 REPL |
 | `tools/format_sources.lua` / `tools/check_format.sh` | 支持 `--root <dir>` 对指定仓库根目录格式化与检查换行/尾空白 |
 
 ---
@@ -106,7 +107,7 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 ```bash
 make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟、起手骨架与格式检查，与 CI 一致）
 make test                                                          # 底座离线 Busted 单元测试
-make test-integration                                              # 底座 7 项 Skynet 真实进程集成冒烟
+make test-integration                                              # 底座 8 项 Skynet 真实进程集成冒烟
 make test-example                                                  # 验证最小三层起手骨架（运行冒烟与示例镜像构建）
 make check-format                                                  # 检查底座格式与换行规范
 make check-sdk                                                     # 底座文档覆盖、SB-* 经验与纯净度门禁

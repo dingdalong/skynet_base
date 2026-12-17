@@ -6,7 +6,7 @@
 
 | 场景 | 用什么 | 源码（以源码为准） |
 | --- | --- | --- |
-| 启动独立节点、探针文件、指标聚合与逆序关服 | `require("node").init(fn)`、`node:launch` / `launch_indexed`、`status` / `metrics` / `set_log_level` | [node.lua](../src/lualib/base/node.lua) |
+| 启动独立节点、探针文件、指标聚合与逆序关服 | `require("node").init(fn)`、`node:launch` / `launch_indexed`、`status` / `metrics` / `set_log_level` / `list_services` | [node.lua](../src/lualib/base/node.lua) |
 | 统一服务托管壳、命令白名单与内建运行指标 | 入口 [service/init.lua](../src/service/init.lua)；`require("service").start` | [service.lua](../src/lualib/base/service.lua) |
 | 节点内服务间 RPC | `require("rpc")`：`call` / `call_timeout` / `call_no_timeout` / `send` | [rpc.lua](../src/lualib/base/rpc.lua) |
 | 底座框架错误码（4 个核心码） | `require("base_error")`：`succ`/`call_fail`/`timeout`/`invalid_command` | [base_error.lua](../src/lualib/base/base_error.lua) |

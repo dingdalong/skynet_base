@@ -26,6 +26,10 @@ COPY --from=build /opt/skynet/server/skynet_base/bin ./bin
 COPY 3rd/skynet/lualib ./3rd/skynet/lualib
 COPY 3rd/skynet/service ./3rd/skynet/service
 COPY 3rd/lua-protobuf/*.lua ./3rd/lua-protobuf/
+COPY 3rd/skynet-console/service ./3rd/skynet-console/service
+COPY 3rd/skynet-console/lualib ./3rd/skynet-console/lualib
+COPY 3rd/skynet-console/client ./3rd/skynet-console/client
+COPY 3rd/skynet-console/bin ./3rd/skynet-console/bin
 COPY 3rd/luaposix/LICENSE /usr/share/doc/luaposix/copyright
 COPY etc/config.path etc/export_path.lua ./etc/
 COPY src/lualib ./src/lualib
@@ -33,7 +37,7 @@ COPY src/clusteragent.lua src/clustersender.lua ./src/
 COPY src/service/init.lua ./src/service/init.lua
 COPY src/service/database ./src/service/database
 COPY src/service/redis ./src/service/redis
-COPY deploy/check_modules.lua deploy/healthcheck.lua deploy/stamp-version.sh ./deploy/
+COPY deploy/check_modules.lua deploy/console.sh deploy/healthcheck.lua deploy/stamp-version.sh ./deploy/
 ENTRYPOINT ["../skynet_base/3rd/skynet/skynet"]
 
 FROM build-tools AS dev-tools

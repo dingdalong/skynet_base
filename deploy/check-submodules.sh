@@ -9,7 +9,8 @@ for source in \
     3rd/lua-protobuf/pb.c \
     3rd/lfs/src/lfs.c \
     3rd/luautf8/lutf8lib.c \
-    3rd/luaposix/ext/posix/unistd.c
+    3rd/luaposix/ext/posix/unistd.c \
+    3rd/skynet-console/service/skynet_console.lua
 do
     if [ ! -f "$source" ]; then
         printf '缺少子模块源码：%s\n' "$source" >&2
