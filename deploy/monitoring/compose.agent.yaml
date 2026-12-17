@@ -27,7 +27,7 @@ services:
       - /var/lib/docker:/var/lib/docker:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy_data:/var/lib/alloy/data
-    mem_limit: ${ALLOY_MEM_LIMIT:-512m}
+    mem_limit: ${ALLOY_MEM_LIMIT:-1g}
     restart: unless-stopped
     logging: *default-logging
     healthcheck:

@@ -1,6 +1,10 @@
 // 每台宿主机唯一采集器：主机指标（unix）、容器指标（cAdvisor）、容器日志（Loki）、
 // 带 skynet.metrics.port 标签的 Skynet/游戏节点 /metrics，以及 Alloy 自身存活指标。
 
+logging {
+  level = "warn"
+}
+
 prometheus.remote_write "default" {
   endpoint {
     url = sys.env("PROMETHEUS_REMOTE_WRITE_URL")
@@ -9,7 +13,10 @@ prometheus.remote_write "default" {
 
 loki.write "default" {
   endpoint {
-    url = sys.env("LOKI_PUSH_URL")
+    url                 = sys.env("LOKI_PUSH_URL")
+    min_backoff_period  = "1s"
+    max_backoff_period  = "15s"
+    max_backoff_retries = 40
   }
 }
 
@@ -191,7 +198,7 @@ loki.process "classify_logs" {
   }
 
   stage.regex {
-    expression = "^(?:\\[:[0-9a-fA-F]+\\]\\s+)?\\[(?P<matched_kind>audit|alert)\\]\\s"
+    expression = "^(?:\\[:[0-9a-fA-F]+\\]\\s+)?\\[(?P<matched_kind>audit|alert)\\]\\s+\\{"
   }
 
   stage.labels {
