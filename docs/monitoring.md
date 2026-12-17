@@ -25,8 +25,8 @@
 
 监控栈按两种部署角色拆分为独立 compose 文件，生产环境可分机部署，本地开发可在同机 `include` 联启：
 
-- **中心端（`compose.center.yaml`）**：全局一套 Prometheus、Alertmanager、Loki、Grafana。Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收推送、不主动抓目标，并配置时间与体积双上限防写满磁盘；对外端口默认绑定 `127.0.0.1`，生产中心按内网或安全组放行远程写入端口。Alertmanager 默认配置空接收器 `"null"`（按 `alertname` 与 `instance` 分组），后续接入飞书/钉钉只需替换接收器配置。
-- **采集端（`compose.agent.yaml`）**：每台跑 Docker 的宿主机（包括业务机、数据库机与监控中心机自身）部署一个独立 Alloy 容器。采用 `network_mode: host` 与 `pid: host`，只读挂载宿主机 `/`、`/proc`、`/sys`、`/var/lib/docker` 与 `/var/run/docker.sock`（加具名卷保存位点与 WAL），自身 HTTP 端口仅监听 `127.0.0.1`；通过环境变量 `PROMETHEUS_REMOTE_WRITE_URL` 与 `LOKI_PUSH_URL` 指向中心端。
+- **中心端（`compose.center.yaml`）**：全局一套 Prometheus、Alertmanager、Loki、Grafana。Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载配置请发送 `SIGHUP`），并配置时间与体积双上限防写满磁盘；对外端口默认绑定 `127.0.0.1`，生产中心按内网或安全组放行远程写入端口，向 VPN/内网开放 Grafana 前须通过 `GRAFANA_ADMIN_PASSWORD` 替换默认口令。Alertmanager 默认配置空接收器 `"null"`（按 `alertname` 与 `instance` 分组，且 `critical` 抑制同维度 `warning`），后续接入飞书/钉钉只需替换接收器配置。
+- **采集端（`compose.agent.yaml`）**：每台跑 Docker 的宿主机（包括业务机、数据库机与监控中心机自身）部署一个独立 Alloy 容器。采用 `network_mode: host`、`pid: host` 与 `cgroup: host`（确保 Linux cgroup v2 宿主机上内置 cAdvisor 能读取同机容器指标），只读挂载宿主机 `/`、`/proc`、`/sys`、`/var/lib/docker` 与 `/var/run/docker.sock`（加具名卷保存指标 `remote_write` WAL 与容器日志读取位点），自身 HTTP 端口仅监听 `127.0.0.1`；通过环境变量 `PROMETHEUS_REMOTE_WRITE_URL` 与 `LOKI_PUSH_URL` 指向中心端。
 
 > **安全边界**：挂载 `/var/run/docker.sock` 权限等价宿主机 root，因此 Alloy 按可信基础设施管理——镜像版本在 `images.env` 钉死，除上述只读挂载与自身状态卷外不增加额外宿主机挂载。
 
@@ -40,23 +40,23 @@
 
 - `skynet.metrics.port`（必填）：节点内部 HTTP admin 端口；
 - `skynet.metrics.path`（可选）：抓取路径，缺省 `/metrics`；
-- `skynet.node`（可选）：节点名称，缺省回退至 `com.docker.compose.service` 或容器名。
+- `skynet.node`（可选）：节点名称，缺省回退至 `com.docker.compose.service` 或容器名（多机部署时应保持全局唯一）。
 
-Alloy 通过 Docker socket 解析容器内网 IP 并拼接 `<container_ip>:<port>` 直接抓取。**严禁将 admin 端口映射到宿主机或公网**；容器内服务可将 admin 绑定地址设为 `0.0.0.0`（默认仍应为 `127.0.0.1`）以允许同机 Alloy 通过容器内网 IP 访问。
+Alloy 通过 Docker socket 解析容器内网 IP 并拼接 `<container_ip>:<port>` 直接抓取（业务节点默认接入单一网络；若单容器挂接多个 Docker 网络，须在 Alloy 发现规则中按目标网络名过滤以免产生重复目标）。**严禁将 admin 端口映射到宿主机或公网**；容器内服务可将 admin 绑定地址设为 `0.0.0.0`（默认仍应为 `127.0.0.1`）以允许同机 Alloy 通过容器内网 IP 访问。注意 `TargetDown`（`up{job="skynet"} == 0`）覆盖运行中容器 `/metrics` 不可达的情况；若容器被主动停止，Docker 发现将移除该目标，容器意外退出/重启需结合 `ContainerRestarted` 观察。
 
 ### 2. 挂载项目规则目录与看板目录
 
-业务项目的 compose 文件 `include` 底座 `compose.center.yaml` 与 `compose.agent.yaml`，并通过环境变量注入两个只读目录：
+业务项目的 compose 文件 `include` 底座 `compose.center.yaml` 与 `compose.agent.yaml`，并通过环境变量注入两个只读目录（Compose `include` 下相对路径以 `deploy/monitoring/` 为基准解析）：
 
 - `PROJECT_PROMETHEUS_RULES_DIR`：指向项目规则目录（仅放规则 `*.yml` 文件；`promtool test rules` 单测 `*.test.yml` 独立放在同级 `tests/` 目录，避免被 Prometheus `rule_files` 通配符误加载）；
 - `PROJECT_GRAFANA_DASHBOARDS_DIR`：指向项目 Grafana 看板 JSON 目录（看板数据源统一引用预置 UID `prometheus`、`loki`、`alertmanager`）。
 
-项目门禁直接调用 `sh server/skynet_base/deploy/monitoring/check.sh <项目监控目录>`，在同一 `--network none` 流程中一并校验底座与项目规则、单测和看板 JSON。
+项目门禁直接调用 `sh server/skynet_base/deploy/monitoring/check.sh <项目监控目录>`，在同一 `--network none` 流程中一并校验底座与项目规则、单测、看板 JSON 与 compose 配置。
 
 ### 3. 日志流与保留策略
 
-- **统一走 stdout**：Skynet 与业务服务不自行管理本地日志文件与轮转，统一经 `skynet.error` 输出到容器 stdout，由 Docker `json-file` 驱动落盘并轮转；Alloy 按位点读取 Docker 日志并推送 Loki，Loki 短暂不可用时停在原位点并在恢复后断点续传。
-- **有界标签**：Alloy 仅提取 `container`、`compose_service` 与三值 `kind`（`audit`、`alert`、`log`，按行首 `[audit]` / `[alert]` 标识分类），严禁引入高基数标签。
+- **统一走 stdout**：Skynet 与业务服务不自行管理本地日志文件与轮转，统一经 `skynet.error` 输出到容器 stdout，由 Docker `json-file` 驱动落盘并轮转；Alloy 按位点读取 Docker 日志并推送 Loki，Loki 短暂中断（默认退避重试约 10 分钟内）可在恢复后自动续传；若 Loki 长时间不可用或 Alloy 期间重启，仍可在宿主机 `docker logs` / 轮转文件中查回未覆盖的原始日志。
+- **有界标签**：Alloy 仅提取 `instance`（宿主机标识，避免多机同名容器流冲突）、`container`、`compose_service` 与三值 `kind`（`audit`、`alert`、`log`，按行首 `[audit]` / `[alert]` JSON 标识分类），严禁引入高基数标签。
 - **分级保留**：Loki 默认普通日志保留 7 天，审计日志（`{kind="audit"}`）通过 `retention_stream` 单独保留 90 天；宿主机 Docker 日志轮转总容量（`max-size × max-file`）须覆盖 Loki 可能中断的最长恢复窗口。
 
 ---

@@ -51,7 +51,7 @@ flowchart LR
 make images           # 准备 build / runtime 预制环境镜像（干净 tag 本机自动复用，跨项目共享）
 make dev-image        # 准备开发测试环境镜像
 make formatter-image  # 准备代码格式化镜像
-make export-env       # 将 4 个环境镜像去重打包为离线归档（ENV_ARCHIVE / EXPORT_PLATFORM 可选）
+make export-env       # 将 4 个环境镜像与监控栈镜像（images.env）去重打包为离线归档（ENV_ARCHIVE / EXPORT_PLATFORM 可选）
 make import-env       # 在无网内网导入离线环境归档
 make dev-shell        # 以离线 dev 容器打开交互式开发终端（--network none）
 ```

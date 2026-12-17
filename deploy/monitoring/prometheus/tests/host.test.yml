@@ -8,23 +8,36 @@ tests:
     input_series:
       # CollectorDown: host-dead 曾有 Alloy 指标，在第 6 分钟后停止上报；host-ok 持续上报
       - series: 'alloy_build_info{instance="host-dead",version="1.0"}'
-        values: '1 1 1 1 1 1 _ _ _ _ _ _'
+        values: '1 1 1 1 1 1 _x30'
       - series: 'alloy_build_info{instance="host-ok",version="1.0"}'
-        values: '1x12'
+        values: '1x36'
 
-      # HostDiskSpaceLow: /data 10% (warning), /var 3% (critical), /tmp tmpfs 1% (应被排除)
-      - series: 'node_filesystem_size_bytes{instance="host-a",mountpoint="/data",fstype="ext4"}'
+      # HostDiskSpaceLow: /data 10% (warning), /var 3% (critical + warning，后者由 Alertmanager inhibit 抑制),
+      # /tmp tmpfs 1% (应被排除), /ro 只读 0% (应被排除)
+      - series: 'node_filesystem_size_bytes{instance="host-a",device="/dev/vda1",mountpoint="/data",fstype="ext4"}'
         values: '1000x15'
-      - series: 'node_filesystem_avail_bytes{instance="host-a",mountpoint="/data",fstype="ext4"}'
+      - series: 'node_filesystem_avail_bytes{instance="host-a",device="/dev/vda1",mountpoint="/data",fstype="ext4"}'
         values: '100x15'
-      - series: 'node_filesystem_size_bytes{instance="host-a",mountpoint="/var",fstype="ext4"}'
+      - series: 'node_filesystem_readonly{instance="host-a",device="/dev/vda1",mountpoint="/data",fstype="ext4"}'
+        values: '0x15'
+      - series: 'node_filesystem_size_bytes{instance="host-a",device="/dev/vda2",mountpoint="/var",fstype="ext4"}'
         values: '1000x15'
-      - series: 'node_filesystem_avail_bytes{instance="host-a",mountpoint="/var",fstype="ext4"}'
+      - series: 'node_filesystem_avail_bytes{instance="host-a",device="/dev/vda2",mountpoint="/var",fstype="ext4"}'
         values: '30x15'
-      - series: 'node_filesystem_size_bytes{instance="host-a",mountpoint="/tmp",fstype="tmpfs"}'
+      - series: 'node_filesystem_readonly{instance="host-a",device="/dev/vda2",mountpoint="/var",fstype="ext4"}'
+        values: '0x15'
+      - series: 'node_filesystem_size_bytes{instance="host-a",device="tmpfs",mountpoint="/tmp",fstype="tmpfs"}'
         values: '1000x15'
-      - series: 'node_filesystem_avail_bytes{instance="host-a",mountpoint="/tmp",fstype="tmpfs"}'
+      - series: 'node_filesystem_avail_bytes{instance="host-a",device="tmpfs",mountpoint="/tmp",fstype="tmpfs"}'
         values: '10x15'
+      - series: 'node_filesystem_readonly{instance="host-a",device="tmpfs",mountpoint="/tmp",fstype="tmpfs"}'
+        values: '0x15'
+      - series: 'node_filesystem_size_bytes{instance="host-a",device="/dev/vdb1",mountpoint="/ro",fstype="ext4"}'
+        values: '1000x15'
+      - series: 'node_filesystem_avail_bytes{instance="host-a",device="/dev/vdb1",mountpoint="/ro",fstype="ext4"}'
+        values: '0x15'
+      - series: 'node_filesystem_readonly{instance="host-a",device="/dev/vdb1",mountpoint="/ro",fstype="ext4"}'
+        values: '1x15'
 
       # HostMemoryLow: 5% 可用
       - series: 'node_memory_MemTotal_bytes{instance="host-a"}'
@@ -61,20 +74,40 @@ tests:
             exp_annotations:
               summary: "主机采集器 Alloy 掉线 (host-dead)"
               description: "主机 host-dead 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
+      - eval_time: 25m
+        alertname: CollectorDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: host-dead
+            exp_annotations:
+              summary: "主机采集器 Alloy 掉线 (host-dead)"
+              description: "主机 host-dead 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
       - eval_time: 6m
         alertname: HostDiskSpaceLow
         exp_alerts:
           - exp_labels:
               severity: warning
               instance: host-a
+              device: /dev/vda1
               mountpoint: /data
               fstype: ext4
             exp_annotations:
               summary: "主机磁盘可用空间低于 15% (host-a /data)"
               description: "主机 host-a 挂载点 /data 可用空间不足 15%（当前 10%）。"
           - exp_labels:
+              severity: warning
+              instance: host-a
+              device: /dev/vda2
+              mountpoint: /var
+              fstype: ext4
+            exp_annotations:
+              summary: "主机磁盘可用空间低于 15% (host-a /var)"
+              description: "主机 host-a 挂载点 /var 可用空间不足 15%（当前 3%）。"
+          - exp_labels:
               severity: critical
               instance: host-a
+              device: /dev/vda2
               mountpoint: /var
               fstype: ext4
             exp_annotations:

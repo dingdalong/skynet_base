@@ -5,5 +5,12 @@ route:
   group_interval: 5m
   repeat_interval: 4h
 
+inhibit_rules:
+  - source_matchers:
+      - severity = "critical"
+    target_matchers:
+      - severity = "warning"
+    equal: ["alertname", "instance", "mountpoint"]
+
 receivers:
   - name: "null"

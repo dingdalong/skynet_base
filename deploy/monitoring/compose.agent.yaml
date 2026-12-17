@@ -9,6 +9,7 @@ services:
     image: ${ALLOY_IMAGE:?missing ALLOY_IMAGE}
     network_mode: host
     pid: host
+    cgroup: host
     command:
       - run
       - --server.http.listen-addr=127.0.0.1:${ALLOY_HTTP_PORT:-12345}

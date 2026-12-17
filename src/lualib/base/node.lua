@@ -96,6 +96,10 @@ Node.commands = {
     list_services = true,
 }
 
+Node.closing_commands = {
+    list_services = true,
+}
+
 function Node:ctor()
     self.services = {}
     self.hotfix_watch = nil

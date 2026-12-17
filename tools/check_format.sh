@@ -111,6 +111,7 @@ $(find "$scan_root" \
 		${exclude_expr[@]+"${exclude_expr[@]}"} \) -prune -o \
 	-type f ! -name '._*' \( -name '*.c' -o -name '*.h' -o -name '*.sh' -o -name '*.json' \
 		-o -name '*.md' -o -name '*.config' -o -name '*.path' -o -name '*.yml' -o -name '*.yaml' \
+		-o -name '*.alloy' -o -name '*.env' \
 		-o -name '*.py' -o -name 'makefile' -o -name 'Makefile' -o -name '*.mk' \
 		-o -name 'Dockerfile' -o -name 'Dockerfile.dockerignore' \
 		-o -name '.editorconfig' -o -name '.gitignore' -o -name '.gitmodules' -o -name 'LICENSE' \) -print | sort)

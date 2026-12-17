@@ -3,7 +3,7 @@ groups:
     rules:
       - alert: CollectorDown
         expr: |
-          (max by (instance) (present_over_time(alloy_build_info[10m] offset 2m)))
+          (max by (instance) (present_over_time(alloy_build_info[24h] offset 2m)))
           unless
           (max by (instance) (present_over_time(alloy_build_info[2m])))
         for: 1m
@@ -16,16 +16,14 @@ groups:
       - alert: HostDiskSpaceLow
         expr: |
           (
-            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
-            /
-            (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
-          ) < 0.15
-          and
-          (
-            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
-            /
-            (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
-          ) >= 0.05
+            (
+              node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
+              /
+              (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
+            ) < 0.15
+          )
+          and on (instance, device, mountpoint)
+          (node_filesystem_readonly == 0)
         for: 5m
         labels:
           severity: warning
@@ -36,10 +34,14 @@ groups:
       - alert: HostDiskSpaceLow
         expr: |
           (
-            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
-            /
-            (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
-          ) < 0.05
+            (
+              node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"}
+              /
+              (node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|autofs|nsfs|proc|sysfs|devtmpfs|devpts|cgroup2?"} > 0)
+            ) < 0.05
+          )
+          and on (instance, device, mountpoint)
+          (node_filesystem_readonly == 0)
         for: 2m
         labels:
           severity: critical

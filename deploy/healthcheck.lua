@@ -18,7 +18,7 @@ local MAX_RESPONSE_BYTES = 65536
 ---@param msg string
 local function fail(msg)
     io.stderr:write("healthcheck failed: " .. msg .. "\n")
-    os.exit(1)
+    os.exit(1, true)
 end
 
 ---@return number
@@ -182,4 +182,4 @@ if status_code < 200 or status_code >= 300 then
     fail(string.format("unhealthy status %d on %s:%d%s", status_code, HOST, port, path))
 end
 
-os.exit(0)
+os.exit(0, true)

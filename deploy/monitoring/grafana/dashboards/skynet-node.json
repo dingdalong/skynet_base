@@ -334,7 +334,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "rate(skynet_service_command_duration_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / clamp_min(rate(skynet_service_commands_total{instance=~\"$instance\"}[$__rate_interval]), 1e-9)",
+          "expr": "topk(20, rate(skynet_service_command_duration_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / (rate(skynet_service_commands_total{instance=~\"$instance\"}[$__rate_interval]) > 0))",
           "legendFormat": "{{instance}} {{service}}:{{command}}",
           "refId": "A"
         }
@@ -352,13 +352,13 @@
         "allValue": ".*",
         "current": { "selected": true, "text": "All", "value": "$__all" },
         "datasource": { "type": "prometheus", "uid": "prometheus" },
-        "definition": "label_values(skynet_service_up, instance)",
+        "definition": "label_values(up{job=\"skynet\"}, instance)",
         "includeAll": true,
         "label": "Node",
         "multi": true,
         "name": "instance",
         "query": {
-          "query": "label_values(skynet_service_up, instance)",
+          "query": "label_values(up{job=\"skynet\"}, instance)",
           "refId": "StandardVariableQuery"
         },
         "refresh": 2,

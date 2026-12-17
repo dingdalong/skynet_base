@@ -227,7 +227,7 @@ cmd_export() {
 
     mon_env="$BASE_DIR/deploy/monitoring/images.env"
     if [ "${ENV_INCLUDE_MONITORING:-1}" != "0" ] && [ -f "$mon_env" ]; then
-        while IFS= read -r line; do
+        while IFS= read -r line || [ -n "$line" ]; do
             case "$line" in
                 ""|\#*) continue ;;
                 *_IMAGE=*)
@@ -301,7 +301,7 @@ cmd_import() {
 
     manifest="${input}.manifest.txt"
     if [ -f "$manifest" ]; then
-        while IFS= read -r line; do
+        while IFS= read -r line || [ -n "$line" ]; do
             case "$line" in
                 image=*)
                     img=$(printf '%s' "$line" | sed -n 's/^image=\([^ ]*\).*/\1/p')

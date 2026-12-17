@@ -26,7 +26,11 @@ ensure_image() {
         printf '缺少离线监控镜像：%s（请先执行 make export-env / make import-env 导入）\n' "$img" >&2
         exit 1
     fi
-    docker pull "$img"
+    if [ -n "${BUILD_PLATFORM:-}" ]; then
+        docker pull --platform "$BUILD_PLATFORM" "$img"
+    else
+        docker pull "$img"
+    fi
 }
 
 ensure_image "$PROMETHEUS_IMAGE"
@@ -127,7 +131,7 @@ for d in dirs:
         panel_ids = set()
         for panel in panels:
             pid = panel.get("id")
-            assert isinstance(pid, int), f"{path}: panel 缺少整数 id"
+            assert isinstance(pid, int) and not isinstance(pid, bool), f"{path}: panel 缺少整数 id"
             assert pid not in panel_ids, f"{path}: 重复 panel id={pid}"
             panel_ids.add(pid)
         checked += 1
@@ -136,8 +140,11 @@ assert checked > 0, "未找到任何 Grafana 看板 JSON"
 print(f"Grafana 看板 JSON 校验通过（共 {checked} 份）")
 PY
 
-# 7. Compose 配置离线校验
+# 7. Compose 配置离线校验（底座 + 项目）
 docker compose --env-file "$mon_dir/images.env" -f "$mon_dir/compose.center.yaml" config --quiet
 docker compose --env-file "$mon_dir/images.env" -f "$mon_dir/compose.agent.yaml" config --quiet
+if [ -n "$project_dir" ] && [ -f "$project_dir/compose.yaml" ]; then
+    docker compose -f "$project_dir/compose.yaml" config --quiet
+fi
 
 printf '%s\n' '监控配置、告警规则单测、Alloy/Loki/Alertmanager 与看板校验全部通过'

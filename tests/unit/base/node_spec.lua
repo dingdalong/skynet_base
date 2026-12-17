@@ -821,4 +821,17 @@ describe("node", function()
         assert.are.equal(0, #requests)
         assert.are.equal("debug", log.get_level())
     end)
+
+    it("list_services 在 closing/failed 状态下仍可调用，便于卡关服时控制台解析服务名", function()
+        start()
+        instance._runtime.state = "closing"
+        dispatch(1, 9, "list_services")
+        assert.are.equal(base_error.succ, result[1])
+        assert.are.equal(".main", result[2]["1"])
+
+        instance._runtime.state = "failed"
+        dispatch(1, 9, "list_services")
+        assert.are.equal(base_error.succ, result[1])
+        assert.are.equal(".main", result[2]["1"])
+    end)
 end)
