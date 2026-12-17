@@ -140,13 +140,55 @@ assert checked > 0, "未找到任何 Grafana 看板 JSON"
 print(f"Grafana 看板 JSON 校验通过（共 {checked} 份）")
 PY
 
-# 7. Compose 配置离线校验（底座 + 项目；显式注入临时口令以满足必填校验）
-GRAFANA_ADMIN_PASSWORD="check-dummy-password" \
-    docker compose --env-file "$mon_dir/images.env" -f "$mon_dir/compose.center.yaml" config --quiet
-docker compose --env-file "$mon_dir/images.env" -f "$mon_dir/compose.agent.yaml" config --quiet
+# 7. Compose 配置离线校验与 admin 端口暴露红线检查（底座 + 项目）
+# 基于 docker compose config --format json 校验展开后的完整配置（自动覆盖 YAML 锚点、include、变量与 network_mode: host）。
+validate_compose() {
+    compose_file=$1
+    shift
+    compose_json=$(
+        GRAFANA_ADMIN_PASSWORD="check-dummy-password" \
+            docker compose "$@" -f "$compose_file" config --format json
+    )
+    printf '%s\n' "$compose_json" | python3 -c '
+import json
+import sys
+
+compose_path = sys.argv[1]
+cfg = json.load(sys.stdin)
+errors = []
+
+for svc_name, svc in (cfg.get("services") or {}).items():
+    labels = svc.get("labels") or {}
+    metrics_port = labels.get("skynet.metrics.port")
+    if metrics_port is None:
+        continue
+    metrics_port_str = str(metrics_port).strip()
+    if not metrics_port_str.isdigit():
+        errors.append(f"{compose_path} service={svc_name}: skynet.metrics.port 须为数字端口，当前={metrics_port!r}")
+        continue
+    metrics_port_int = int(metrics_port_str)
+    if svc.get("network_mode") == "host":
+        errors.append(
+            f"{compose_path} service={svc_name}: 禁止带 skynet.metrics.port 的服务使用 network_mode: host（会直接将 admin 端口暴露到宿主机）"
+        )
+    for p in svc.get("ports") or []:
+        target = p.get("target") if isinstance(p, dict) else None
+        if target is not None and int(target) == metrics_port_int:
+            errors.append(
+                f"{compose_path} service={svc_name}: 禁止将 skynet.metrics.port ({metrics_port_int}) 映射到宿主机"
+            )
+
+if errors:
+    for err in errors:
+        print(err, file=sys.stderr)
+    sys.exit(1)
+' "$compose_file"
+}
+
+validate_compose "$mon_dir/compose.center.yaml" --env-file "$mon_dir/images.env"
+validate_compose "$mon_dir/compose.agent.yaml" --env-file "$mon_dir/images.env"
 if [ -n "$project_dir" ] && [ -f "$project_dir/compose.yaml" ]; then
-    GRAFANA_ADMIN_PASSWORD="check-dummy-password" \
-        docker compose -f "$project_dir/compose.yaml" config --quiet
+    validate_compose "$project_dir/compose.yaml"
 fi
 
 printf '%s\n' '监控配置、告警规则单测、Alloy/Loki/Alertmanager 与看板校验全部通过'

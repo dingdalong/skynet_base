@@ -18,6 +18,12 @@ tests:
       - series: 'loki_write_dropped_entries_total{instance="host-ok",reason="queue_is_full"}'
         values: '0 0 0 0 0'
 
+      # AlloyLogPushRetrying: host-retry-stuck 持续重试超过 10m（告警）；host-retry-brief 仅短暂重试 2m（不告警）
+      - series: 'loki_write_batch_retries_total{instance="host-retry-stuck"}'
+        values: '0+2x20'
+      - series: 'loki_write_batch_retries_total{instance="host-retry-brief"}'
+        values: '0 2 4 4x18'
+
       # HostDiskSpaceLow: /data 10% (warning), /var 3% (critical + warning，后者由 Alertmanager inhibit 抑制),
       # /tmp tmpfs 1% (应被排除), /ro 只读 0% (应被排除)
       - series: 'node_filesystem_size_bytes{instance="host-a",device="/dev/vda1",mountpoint="/data",fstype="ext4"}'
@@ -77,6 +83,7 @@ tests:
           - exp_labels:
               severity: critical
               instance: host-dead
+              host: host-dead
             exp_annotations:
               summary: "主机采集器 Alloy 掉线 (host-dead)"
               description: "主机 host-dead 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
@@ -86,9 +93,19 @@ tests:
           - exp_labels:
               severity: critical
               instance: host-dead
+              host: host-dead
             exp_annotations:
               summary: "主机采集器 Alloy 掉线 (host-dead)"
               description: "主机 host-dead 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
+      - eval_time: 15m
+        alertname: AlloyLogPushRetrying
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: host-retry-stuck
+            exp_annotations:
+              summary: "Alloy 持续重试推送日志 (host-retry-stuck)"
+              description: "主机 host-retry-stuck 已连续 10 分钟存在 Loki 日志批次推送重试（近 5 分钟重试 10 次），请检查 Loki 健康状态与网络连通性，避免宿主机本地日志轮转覆盖未推送日志。"
       - eval_time: 4m
         alertname: AlloyLogEntriesDropped
         exp_alerts:

@@ -11,6 +11,11 @@ inhibit_rules:
     target_matchers:
       - severity = "warning"
     equal: ["alertname", "instance", "mountpoint"]
+  - source_matchers:
+      - alertname = "CollectorDown"
+    target_matchers:
+      - alertname = "TargetMissing"
+    equal: ["host"]
 
 receivers:
   - name: "null"

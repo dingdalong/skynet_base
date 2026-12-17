@@ -25,7 +25,7 @@
 
 监控栈按两种部署角色拆分为独立 compose 文件，生产环境可分机部署，本地开发可在同机 `include` 联启：
 
-- **中心端（`compose.center.yaml`）**：全局一套 Prometheus、Alertmanager、Loki、Grafana。Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载配置请发送 `SIGHUP`），并配置时间与体积双上限防写满磁盘；监听绑定地址默认 `127.0.0.1`，多机部署时通过 `CENTER_BIND_HOST`（或按服务分别设置 `PROMETHEUS_BIND_HOST` / `LOKI_BIND_HOST` / `ALERTMANAGER_BIND_HOST` / `GRAFANA_BIND_HOST`）改为内网网卡 IP 并配合安全组放行；`GRAFANA_ADMIN_PASSWORD` 为必填项（未配置即启动失败，无默认弱口令）。Alertmanager 默认配置空接收器 `"null"`（按 `alertname` 与 `instance` 分组，且 `critical` 抑制同维度 `warning`），后续接入飞书/钉钉只需替换接收器配置。
+- **中心端（`compose.center.yaml`）**：全局一套 Prometheus、Alertmanager、Loki、Grafana。Prometheus 开启 `--web.enable-remote-write-receiver` 仅接收推送、不主动抓目标（未启用 `--web.enable-lifecycle`，重载配置请发送 `SIGHUP`），并配置时间与体积双上限防写满磁盘；监听绑定地址默认 `127.0.0.1`，多机部署时通过 `CENTER_BIND_HOST`（或按服务分别设置 `PROMETHEUS_BIND_HOST` / `LOKI_BIND_HOST` / `ALERTMANAGER_BIND_HOST` / `GRAFANA_BIND_HOST`）改为内网网卡 IP 并配合安全组放行；`GRAFANA_ADMIN_PASSWORD` 为必填项（未配置即启动失败，无默认弱口令）。Alertmanager 默认配置空接收器 `"null"`（按 `alertname` 与 `instance` 分组，`critical` 抑制同维度 `warning`，`CollectorDown` 按 `host` 抑制该主机上的 `TargetMissing`），后续接入飞书/钉钉只需替换接收器配置。
 - **采集端（`compose.agent.yaml`）**：每台跑 Docker 的宿主机（包括业务机、数据库机与监控中心机自身）部署一个独立 Alloy 容器。采用 `network_mode: host`、`pid: host` 与 `cgroup: host`（确保 Linux cgroup v2 宿主机上内置 cAdvisor 能读取同机容器指标），只读挂载宿主机 `/`、`/proc`、`/sys`、`/var/lib/docker` 与 `/var/run/docker.sock`（加具名卷保存指标 `remote_write` WAL 与容器日志读取位点），自身 HTTP 端口仅监听 `127.0.0.1`；通过环境变量 `PROMETHEUS_REMOTE_WRITE_URL` 与 `LOKI_PUSH_URL` 指向中心端。
 
 > **安全边界**：挂载 `/var/run/docker.sock` 权限等价宿主机 root，因此 Alloy 按可信基础设施管理——镜像版本在 `images.env` 钉死，除上述只读挂载与自身状态卷外不增加额外宿主机挂载。
@@ -42,7 +42,7 @@
 - `skynet.metrics.path`（可选）：抓取路径，缺省 `/metrics`；
 - `skynet.node`（可选）：节点名称，缺省回退至 `com.docker.compose.service` 或容器名。Alloy 会自动将指标 `instance` 标签合成 `<host>/<node>`（并保留独立 `host`、`node`、`container` 标签），天然隔离多机同名节点，避免告警分组与看板聚合撞车。
 
-Alloy 通过 Docker socket 解析容器内网 IP 并拼接 `<container_ip>:<port>` 直接抓取（业务节点默认接入单一网络；若单容器挂接多个 Docker 网络，须在 Alloy 发现规则中按目标网络名过滤以免产生重复目标）。**严禁将 admin 端口映射到宿主机或公网**；容器内服务可将 admin 绑定地址设为 `0.0.0.0`（默认仍应为 `127.0.0.1`）以允许同机 Alloy 通过容器内网 IP 访问。告警方面，`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后目标从 Docker 发现中消失的场景。
+Alloy 通过 Docker socket 解析容器内网 IP 并拼接 `<container_ip>:<port>` 直接抓取（业务节点默认接入单一网络；若单容器挂接多个 Docker 网络，须在 Alloy 发现规则中按目标网络名过滤以免产生重复目标）。**严禁将 admin 端口映射到宿主机或公网，也禁止带 `skynet.metrics.port` 的服务使用 `network_mode: host`**（由 [check.sh](../deploy/monitoring/check.sh) 对 `docker compose config --format json` 展开后的结果强制拦截）；容器内服务可将 admin 绑定地址设为 `0.0.0.0`（默认仍应为 `127.0.0.1`）以允许同机 Alloy 通过容器内网 IP 访问。告警方面，`TargetDown` 覆盖运行中容器 `/metrics` 不可达，`TargetMissing` 覆盖容器停止或退出后目标从 Docker 发现中消失的场景（仅在宿主机 Alloy 仍在汇报 `alloy_build_info` 时触发，且 Alertmanager 侧由 `CollectorDown` 按 `host` 兜底抑制同主机 `TargetMissing`；**主动下线或改名节点时请在 Alertmanager/Grafana 为对应 `instance` 添加 24 小时静默**）。
 
 ### 2. 挂载项目规则目录与看板目录
 
@@ -55,7 +55,7 @@ Alloy 通过 Docker socket 解析容器内网 IP 并拼接 `<container_ip>:<port
 
 ### 3. 日志流与保留策略
 
-- **统一走 stdout 与多行堆栈合并**：Skynet 与业务服务不自行管理本地日志文件与轮转，统一经 `skynet.error` 输出到容器 stdout，由 Docker `json-file` 驱动落盘并轮转；Alloy 对带 `skynet.metrics.port` 的容器启用 `stage.multiline`（按 Skynet 行首 `[:%08x] ` 折叠多行 Lua `stack traceback` 为单条日志），对 `loki.write` 配置无限退避重试（`max_backoff_retries = 0`，背压暂停推进上游读取位点，Loki 恢复后继续补齐），并配 `AlloyLogEntriesDropped` 告警监控任何 `loki_write_dropped_entries_total` 丢弃计数增长。若 Alloy 自身重启或 Loki 宕机时间超出宿主机日志轮转容量，仍可在宿主机 `docker logs` / 轮转文件核查未覆盖日志。
+- **统一走 stdout 与多行堆栈合并**：Skynet 与业务服务不自行管理本地日志文件与轮转，统一经 `skynet.error` 输出到容器 stdout，由 Docker `json-file` 驱动落盘并轮转；Alloy 对带 `skynet.metrics.port` 的容器启用 `stage.multiline`（按 Skynet 行首 `[:%08x] ` 折叠多行 Lua `stack traceback` 为单条日志），对 `loki.write` 配置无限退避重试（`max_backoff_retries = 0`，背压暂停推进上游读取位点，Loki 恢复后继续补齐），并同时配两条告警防静默失联：`AlloyLogPushRetrying`（`loki_write_batch_retries_total` 连续 10 分钟增长，覆盖 Loki 停机/卡死或跨机断网）与 `AlloyLogEntriesDropped`（`loki_write_dropped_entries_total` 出现任何增长立即报 `critical`）。若 Alloy 自身重启或 Loki 宕机时间超出宿主机日志轮转容量，仍可在宿主机 `docker logs` / 轮转文件核查未覆盖日志。
 - **有界标签**：Alloy 仅提取 `instance`（宿主机标识，避免多机同名容器流冲突）、`container`、`compose_service` 与三值 `kind`（`audit`、`alert`、`log`，按行首 `[audit]` / `[alert]` JSON 标识分类），严禁引入高基数标签。
 - **分级保留**：Loki 默认普通日志保留 7 天，审计日志（`{kind="audit"}`）通过 `retention_stream` 单独保留 90 天；宿主机 Docker 日志轮转总容量（`max-size × max-file`）须覆盖 Loki 可能中断的最长恢复窗口。
 

@@ -12,9 +12,13 @@ groups:
 
       - alert: TargetMissing
         expr: |
-          (max by (instance) (present_over_time(up{job="skynet"}[24h] offset 2m)))
-          unless
-          (max by (instance) (present_over_time(up{job="skynet"}[2m])))
+          (
+            (max by (host, instance) (present_over_time(up{job="skynet"}[24h] offset 2m)))
+            unless
+            (max by (host, instance) (present_over_time(up{job="skynet"}[2m])))
+          )
+          and on (host)
+          (max by (host) (label_replace(present_over_time(alloy_build_info[2m]), "host", "$1", "instance", "(.*)")))
         for: 1m
         labels:
           severity: critical

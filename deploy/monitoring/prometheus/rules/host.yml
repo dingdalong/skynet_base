@@ -9,9 +9,19 @@ groups:
         for: 1m
         labels:
           severity: critical
+          host: "{{ $labels.instance }}"
         annotations:
           summary: "主机采集器 Alloy 掉线 ({{ $labels.instance }})"
           description: "主机 {{ $labels.instance }} 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
+
+      - alert: AlloyLogPushRetrying
+        expr: sum by (instance) (increase(loki_write_batch_retries_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alloy 持续重试推送日志 ({{ $labels.instance }})"
+          description: "主机 {{ $labels.instance }} 已连续 10 分钟存在 Loki 日志批次推送重试（近 5 分钟重试 {{ $value | printf \"%.0f\" }} 次），请检查 Loki 健康状态与网络连通性，避免宿主机本地日志轮转覆盖未推送日志。"
 
       - alert: AlloyLogEntriesDropped
         expr: sum by (instance, reason) (increase(loki_write_dropped_entries_total[5m])) > 0

@@ -6,11 +6,19 @@ evaluation_interval: 1m
 tests:
   - interval: 1m
     input_series:
-      - series: 'up{job="skynet",instance="host-a/node-a"}'
-        values: '1 0x35'
-      - series: 'up{job="skynet",instance="host-a/node-b"}'
+      - series: 'alloy_build_info{instance="host-a",version="1.0"}'
         values: '1x36'
-      - series: 'up{job="skynet",instance="host-a/node-gone"}'
+      - series: 'alloy_build_info{instance="host-b",version="1.0"}'
+        values: '1 1 1 1 1 1 _x30'
+      - series: 'up{job="skynet",host="host-a",instance="host-a/node-a"}'
+        values: '1 0x35'
+      - series: 'up{job="skynet",host="host-a",instance="host-a/node-b"}'
+        values: '1x36'
+      - series: 'up{job="skynet",host="host-a",instance="host-a/node-gone"}'
+        values: '1 1 1 1 1 1 _x30'
+      - series: 'up{job="skynet",host="host-a",instance="host-a/node-gone-2"}'
+        values: '1 1 1 1 1 1 _x30'
+      - series: 'up{job="skynet",host="host-b",instance="host-b/node-alloy-dead"}'
         values: '1 1 1 1 1 1 _x30'
       - series: 'skynet_service_up{instance="node-b",service=".worker_1"}'
         values: '1 0 0 0'
@@ -31,6 +39,7 @@ tests:
           - exp_labels:
               severity: critical
               job: skynet
+              host: host-a
               instance: host-a/node-a
             exp_annotations:
               summary: "Skynet 节点指标抓取失败 (host-a/node-a)"
@@ -40,19 +49,35 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              host: host-a
               instance: host-a/node-gone
             exp_annotations:
               summary: "Skynet 节点从监控目标中消失 (host-a/node-gone)"
               description: "节点 host-a/node-gone 此前持续上报指标，但近 2 分钟内已从发现目标中消失，请检查容器是否已停止或异常退出。"
+          - exp_labels:
+              severity: critical
+              host: host-a
+              instance: host-a/node-gone-2
+            exp_annotations:
+              summary: "Skynet 节点从监控目标中消失 (host-a/node-gone-2)"
+              description: "节点 host-a/node-gone-2 此前持续上报指标，但近 2 分钟内已从发现目标中消失，请检查容器是否已停止或异常退出。"
       - eval_time: 25m
         alertname: TargetMissing
         exp_alerts:
           - exp_labels:
               severity: critical
+              host: host-a
               instance: host-a/node-gone
             exp_annotations:
               summary: "Skynet 节点从监控目标中消失 (host-a/node-gone)"
               description: "节点 host-a/node-gone 此前持续上报指标，但近 2 分钟内已从发现目标中消失，请检查容器是否已停止或异常退出。"
+          - exp_labels:
+              severity: critical
+              host: host-a
+              instance: host-a/node-gone-2
+            exp_annotations:
+              summary: "Skynet 节点从监控目标中消失 (host-a/node-gone-2)"
+              description: "节点 host-a/node-gone-2 此前持续上报指标，但近 2 分钟内已从发现目标中消失，请检查容器是否已停止或异常退出。"
       - eval_time: 3m
         alertname: SkynetServiceDown
         exp_alerts:
