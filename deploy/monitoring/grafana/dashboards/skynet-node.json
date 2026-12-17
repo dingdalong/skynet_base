@@ -113,12 +113,18 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "skynet_node_memory_bytes{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}}",
+          "expr": "skynet_node_rss_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} RSS",
           "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "skynet_node_jemalloc_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} jemalloc",
+          "refId": "B"
         }
       ],
-      "title": "进程 C 内存 / RSS",
+      "title": "进程内存（RSS / jemalloc）",
       "type": "timeseries"
     },
     {

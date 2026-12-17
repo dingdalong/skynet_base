@@ -67,37 +67,6 @@ local ACTIVE_COMMAND_GUARD_MT = {
 ---@field error_count integer
 local Service = class()
 
----@return integer
----@return number
-local function clock_start()
-    if type(skynet.hpc) == "function" then
-        return skynet.hpc(), 1e9
-    end
-    if type(skynet.now) == "function" then
-        return skynet.now(), 100
-    end
-    return 0, 1
-end
-
----@param started integer
----@param scale number
----@return number
-local function clock_elapsed(started, scale)
-    local now
-    if scale == 1e9 and type(skynet.hpc) == "function" then
-        now = skynet.hpc()
-    elseif scale == 100 and type(skynet.now) == "function" then
-        now = skynet.now()
-    else
-        return 0
-    end
-    local delta = now - started
-    if delta <= 0 then
-        return 0
-    end
-    return delta / scale
-end
-
 ---@param params any
 local function apply_initial_log_level(params)
     local configured
@@ -368,7 +337,7 @@ local INVOKE_METRIC_GUARD_MT = {
             guard.recorded = true
             guard.service:_record_command(
                 guard.command,
-                clock_elapsed(guard.started, guard.scale),
+                Metrics.clock_elapsed(guard.started, guard.scale),
                 true
             )
         end
@@ -385,7 +354,7 @@ local function finish_invoke(self, metric_guard, code, ...)
     metric_guard.recorded = true
     self:_record_command(
         metric_guard.command,
-        clock_elapsed(metric_guard.started, metric_guard.scale),
+        Metrics.clock_elapsed(metric_guard.started, metric_guard.scale),
         code == base_error.call_fail
     )
     return code, ...
@@ -397,7 +366,7 @@ end
 ---@return base_error
 ---@return any ...
 function Service:invoke(context, command, ...)
-    local started, scale = clock_start()
+    local started, scale = Metrics.clock_start()
     local metric_guard <close> = setmetatable({
         service = self,
         command = command,

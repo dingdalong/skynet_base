@@ -13,6 +13,15 @@ groups:
           summary: "主机采集器 Alloy 掉线 ({{ $labels.instance }})"
           description: "主机 {{ $labels.instance }} 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
 
+      - alert: AlloyLogEntriesDropped
+        expr: sum by (instance, reason) (increase(loki_write_dropped_entries_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Alloy 丢弃了待推送日志 ({{ $labels.instance }} {{ $labels.reason }})"
+          description: "主机 {{ $labels.instance }} 近 5 分钟因 {{ $labels.reason }} 丢弃了 {{ $value | printf \"%.0f\" }} 条日志（可能包含审计日志），请立即检查 Loki 连通性与限流配置，并在宿主机 docker logs 核查。"
+
       - alert: HostDiskSpaceLow
         expr: |
           (

@@ -10,6 +10,18 @@ groups:
           summary: "Skynet 节点指标抓取失败 ({{ $labels.instance }})"
           description: "Alloy 抓取节点 {{ $labels.instance }} 的 /metrics 连续 1 分钟返回 up=0，请检查容器存活与 admin 端口。"
 
+      - alert: TargetMissing
+        expr: |
+          (max by (instance) (present_over_time(up{job="skynet"}[24h] offset 2m)))
+          unless
+          (max by (instance) (present_over_time(up{job="skynet"}[2m])))
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Skynet 节点从监控目标中消失 ({{ $labels.instance }})"
+          description: "节点 {{ $labels.instance }} 此前持续上报指标，但近 2 分钟内已从发现目标中消失，请检查容器是否已停止或异常退出。"
+
       - alert: SkynetServiceDown
         expr: skynet_service_up == 0
         for: 1m

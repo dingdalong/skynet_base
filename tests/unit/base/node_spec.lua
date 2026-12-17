@@ -643,8 +643,8 @@ describe("node", function()
         assert.are.equal(4096, mem_by_service[".database"])
         assert.are.equal(8192, mem_by_service[".worker_1"])
         assert.is_true(mem_by_service[".main"] > 0)
-        assert.are.equal("gauge", by_name.skynet_node_memory_bytes.type)
-        assert.same({ { labels = {}, value = 65536 } }, by_name.skynet_node_memory_bytes.samples)
+        assert.are.equal("gauge", by_name.skynet_node_jemalloc_bytes.type)
+        assert.same({ { labels = {}, value = 65536 } }, by_name.skynet_node_jemalloc_bytes.samples)
 
         local text = Metrics.render(families)
         local _, type_count = text:gsub("# TYPE skynet_service_memory_bytes gauge", "")
@@ -652,7 +652,7 @@ describe("node", function()
         local _, jobs_type_count = text:gsub("# TYPE worker_jobs_total counter", "")
         assert.are.equal(1, jobs_type_count)
 
-        -- 模拟 NOUSE_JEMALLOC（memory.total() 返回 0）时回退读取 /proc/self/status VmRSS。
+        -- 模拟 NOUSE_JEMALLOC（memory.total() 返回 0）时独立上报 skynet_node_rss_bytes，不上报 skynet_node_jemalloc_bytes。
         package.loaded["skynet.memory"] = {
             total = function()
                 return 0
@@ -662,13 +662,16 @@ describe("node", function()
         requests = {}
         dispatch(1, 15, "metrics")
         assert.are.equal(base_error.succ, result[1])
-        local rss_val
+        local rss_val, jemalloc_val
         for _, family in ipairs(result[2]) do
-            if family.name == "skynet_node_memory_bytes" then
+            if family.name == "skynet_node_rss_bytes" then
                 rss_val = family.samples[1].value
+            elseif family.name == "skynet_node_jemalloc_bytes" then
+                jemalloc_val = family.samples[1].value
             end
         end
         assert.are.equal(12345 * 1024, rss_val)
+        assert.is_nil(jemalloc_val)
 
         -- 支持自定义 timeout_ticks 并校验非法超时参数。
         requests = {}

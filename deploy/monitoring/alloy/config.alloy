@@ -15,8 +15,8 @@ loki.write "default" {
   endpoint {
     url                 = sys.env("LOKI_PUSH_URL")
     min_backoff_period  = "1s"
-    max_backoff_period  = "15s"
-    max_backoff_retries = 40
+    max_backoff_period  = "30s"
+    max_backoff_retries = 0
   }
 }
 
@@ -140,15 +140,17 @@ discovery.relabel "skynet_metrics" {
   }
 
   rule {
-    source_labels = ["node"]
-    regex         = "(.+)"
-    target_label  = "instance"
-    replacement   = "$1"
-  }
-
-  rule {
     target_label = "host"
     replacement  = coalesce(sys.env("ALLOY_HOST_INSTANCE"), constants.hostname)
+  }
+
+  // 多机部署时同名节点（如多台网关都叫 gate）通过 "<host>/<node>" 保证 instance 全局唯一。
+  rule {
+    source_labels = ["host", "node"]
+    separator     = "/"
+    regex         = "(.+/.+)"
+    target_label  = "instance"
+    replacement   = "$1"
   }
 }
 
@@ -162,8 +164,15 @@ prometheus.scrape "skynet" {
 
 // 4b. 采集宿主机上全部容器的 stdout/stderr 日志 -> Loki
 // 标签严格限定为有界集合：instance（宿主机）、container、compose_service、kind(audit|alert|log)
-discovery.relabel "docker_logs" {
+// 拆为 Skynet 容器与其余容器两条互斥流，使多行 Lua 调用栈折叠仅作用于 Skynet 容器。
+discovery.relabel "skynet_docker_logs" {
   targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_skynet_metrics_port"]
+    regex         = "^[0-9]+$"
+    action        = "keep"
+  }
 
   rule {
     target_label = "instance"
@@ -185,13 +194,20 @@ discovery.relabel "docker_logs" {
   }
 }
 
-loki.source.docker "containers" {
+loki.source.docker "skynet_containers" {
   host       = "unix:///var/run/docker.sock"
-  targets    = discovery.relabel.docker_logs.output
-  forward_to = [loki.process.classify_logs.receiver]
+  targets    = discovery.relabel.skynet_docker_logs.output
+  forward_to = [loki.process.skynet_logs.receiver]
 }
 
-loki.process "classify_logs" {
+loki.process "skynet_logs" {
+  // Skynet logger C 服务每条日志均以 "[:%08x] " 开头；将其后的 Lua stack traceback 续行合并为单条日志。
+  stage.multiline {
+    firstline     = "^\\[:[0-9a-fA-F]{8}\\] "
+    max_wait_time = "3s"
+    max_lines     = 128
+  }
+
   stage.static_labels {
     values = {
       kind = "log",
@@ -205,6 +221,51 @@ loki.process "classify_logs" {
   stage.labels {
     values = {
       kind = "matched_kind",
+    }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+discovery.relabel "other_docker_logs" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_skynet_metrics_port"]
+    regex         = "^[0-9]+$"
+    action        = "drop"
+  }
+
+  rule {
+    target_label = "instance"
+    replacement  = coalesce(sys.env("ALLOY_HOST_INSTANCE"), constants.hostname)
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/?(.*)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(.+)"
+    target_label  = "compose_service"
+    replacement   = "$1"
+  }
+}
+
+loki.source.docker "other_containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.other_docker_logs.output
+  forward_to = [loki.process.other_logs.receiver]
+}
+
+loki.process "other_logs" {
+  stage.static_labels {
+    values = {
+      kind = "log",
     }
   }
 

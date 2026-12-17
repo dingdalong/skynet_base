@@ -12,6 +12,12 @@ tests:
       - series: 'alloy_build_info{instance="host-ok",version="1.0"}'
         values: '1x36'
 
+      # AlloyLogEntriesDropped: host-drop 发生日志丢弃，host-ok 为 0
+      - series: 'loki_write_dropped_entries_total{instance="host-drop",reason="queue_is_full"}'
+        values: '0 0 3 3 3'
+      - series: 'loki_write_dropped_entries_total{instance="host-ok",reason="queue_is_full"}'
+        values: '0 0 0 0 0'
+
       # HostDiskSpaceLow: /data 10% (warning), /var 3% (critical + warning，后者由 Alertmanager inhibit 抑制),
       # /tmp tmpfs 1% (应被排除), /ro 只读 0% (应被排除)
       - series: 'node_filesystem_size_bytes{instance="host-a",device="/dev/vda1",mountpoint="/data",fstype="ext4"}'
@@ -83,6 +89,16 @@ tests:
             exp_annotations:
               summary: "主机采集器 Alloy 掉线 (host-dead)"
               description: "主机 host-dead 此前持续上报 Alloy 自身指标，但近 2 分钟内已无上报，请检查主机与 Alloy 容器。"
+      - eval_time: 4m
+        alertname: AlloyLogEntriesDropped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: host-drop
+              reason: queue_is_full
+            exp_annotations:
+              summary: "Alloy 丢弃了待推送日志 (host-drop queue_is_full)"
+              description: "主机 host-drop 近 5 分钟因 queue_is_full 丢弃了 3 条日志（可能包含审计日志），请立即检查 Loki 连通性与限流配置，并在宿主机 docker logs 核查。"
       - eval_time: 6m
         alertname: HostDiskSpaceLow
         exp_alerts:

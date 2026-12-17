@@ -31,23 +31,15 @@ local function read_process_rss_bytes()
 end
 
 ---@return number?
-local function read_node_memory_bytes()
-    local total_bytes
+local function read_jemalloc_bytes()
     local ok_mem_mod, skynet_memory = pcall(require, "skynet.memory")
     if ok_mem_mod and type(skynet_memory) == "table" and type(skynet_memory.total) == "function" then
         local ok_total, raw = pcall(skynet_memory.total)
-        if ok_total and type(raw) == "number" and raw == raw and raw ~= math.huge and raw >= 0 then
-            total_bytes = raw
+        if ok_total and type(raw) == "number" and raw == raw and raw ~= math.huge and raw > 0 then
+            return raw
         end
     end
-    if total_bytes ~= nil and total_bytes > 0 then
-        return total_bytes
-    end
-    local rss = read_process_rss_bytes()
-    if rss ~= nil then
-        return rss
-    end
-    return total_bytes
+    return nil
 end
 
 local NODE_CLOSE_GUARD_MT = {
@@ -290,14 +282,23 @@ function Node:metrics(context, opts)
 
     local up_seed = Metrics:new()
     up_seed:define("skynet_service_up", "gauge", "Whether a service responded to metrics scrape (1=up, 0=down)")
-    local node_memory_bytes = read_node_memory_bytes()
-    if node_memory_bytes ~= nil then
+    local rss_bytes = read_process_rss_bytes()
+    if rss_bytes ~= nil then
         up_seed:define(
-            "skynet_node_memory_bytes",
+            "skynet_node_rss_bytes",
             "gauge",
-            "Total process memory of the Skynet node in bytes"
+            "Resident set size (VmRSS) of the Skynet node process in bytes"
         )
-        up_seed:set("skynet_node_memory_bytes", nil, node_memory_bytes)
+        up_seed:set("skynet_node_rss_bytes", nil, rss_bytes)
+    end
+    local jemalloc_bytes = read_jemalloc_bytes()
+    if jemalloc_bytes ~= nil then
+        up_seed:define(
+            "skynet_node_jemalloc_bytes",
+            "gauge",
+            "Total jemalloc allocated memory of the Skynet node in bytes"
+        )
+        up_seed:set("skynet_node_jemalloc_bytes", nil, jemalloc_bytes)
     end
     local base_exports = { up_seed:export() }
     if self._runtime then

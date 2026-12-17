@@ -439,7 +439,7 @@ assert samples.get('skynet_service_memory_bytes{service=".main"}', 0) > 0, sampl
 assert samples.get('skynet_service_memory_bytes{service=".ops_worker"}', 0) > 0, samples
 assert samples.get('skynet_service_cpu_seconds_total{service=".ops_worker"}', -1) >= 0, samples
 assert samples.get('skynet_service_messages_total{service=".ops_worker"}', 0) >= 2.0, samples
-assert samples.get('skynet_node_memory_bytes', 0) > 0, samples
+assert samples.get('skynet_node_rss_bytes', 0) > 0, samples
 assert samples.get('skynet_service_commands_total{command="work",service=".ops_worker"}', 0) >= 2.0, samples
 assert samples.get('demo_jobs_total{service=".ops_worker"}', 0) >= 2.0, samples
 assert samples.get('demo_timer_ticks{service=".ops_worker"}', 0) >= 1.0, samples
@@ -450,7 +450,7 @@ assert type_seen.get("demo_timer_ticks") == "gauge", type_seen
 assert type_seen.get("demo_work_duration_seconds") == "histogram", type_seen
 assert type_seen.get("skynet_service_cpu_seconds_total") == "counter", type_seen
 assert type_seen.get("skynet_service_messages_total") == "counter", type_seen
-assert type_seen.get("skynet_node_memory_bytes") == "gauge", type_seen
+assert type_seen.get("skynet_node_rss_bytes") == "gauge", type_seen
 PY
 
 # 3. 验证 deploy/healthcheck.lua（200 通过、非 200 与未监听端口失败）

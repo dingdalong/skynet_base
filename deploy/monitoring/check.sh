@@ -140,11 +140,13 @@ assert checked > 0, "未找到任何 Grafana 看板 JSON"
 print(f"Grafana 看板 JSON 校验通过（共 {checked} 份）")
 PY
 
-# 7. Compose 配置离线校验（底座 + 项目）
-docker compose --env-file "$mon_dir/images.env" -f "$mon_dir/compose.center.yaml" config --quiet
+# 7. Compose 配置离线校验（底座 + 项目；显式注入临时口令以满足必填校验）
+GRAFANA_ADMIN_PASSWORD="check-dummy-password" \
+    docker compose --env-file "$mon_dir/images.env" -f "$mon_dir/compose.center.yaml" config --quiet
 docker compose --env-file "$mon_dir/images.env" -f "$mon_dir/compose.agent.yaml" config --quiet
 if [ -n "$project_dir" ] && [ -f "$project_dir/compose.yaml" ]; then
-    docker compose -f "$project_dir/compose.yaml" config --quiet
+    GRAFANA_ADMIN_PASSWORD="check-dummy-password" \
+        docker compose -f "$project_dir/compose.yaml" config --quiet
 fi
 
 printf '%s\n' '监控配置、告警规则单测、Alloy/Loki/Alertmanager 与看板校验全部通过'

@@ -330,4 +330,44 @@ describe("helper.metrics", function()
         assert.is_nil(err)
         assert.is_true(ok)
     end)
+
+    it("clock_start 与 clock_elapsed 优先使用 hpc，次选 now，时钟回退或缺失返回 0", function()
+        local Scope = require("testkit.modules")
+        local hpc_val = 1000000000
+        local now_val = 200
+        local scope_hpc = Scope.new({
+            skynet = {
+                hpc = function()
+                    return hpc_val
+                end,
+            },
+        })
+        local s1, scale1 = Metrics.clock_start()
+        assert.are.equal(1e9, scale1)
+        hpc_val = hpc_val + 25000000
+        assert.is_true(math.abs(Metrics.clock_elapsed(s1, scale1) - 0.025) < 1e-9)
+        hpc_val = s1 - 10
+        assert.are.equal(0, Metrics.clock_elapsed(s1, scale1))
+        scope_hpc:restore()
+
+        local scope_now = Scope.new({
+            skynet = {
+                now = function()
+                    return now_val
+                end,
+            },
+        })
+        local s2, scale2 = Metrics.clock_start()
+        assert.are.equal(100, scale2)
+        now_val = now_val + 5
+        assert.is_true(math.abs(Metrics.clock_elapsed(s2, scale2) - 0.05) < 1e-9)
+        scope_now:restore()
+
+        local scope_none = Scope.new({ skynet = {} })
+        local s3, scale3 = Metrics.clock_start()
+        assert.are.equal(0, s3)
+        assert.are.equal(1, scale3)
+        assert.are.equal(0, Metrics.clock_elapsed(s3, scale3))
+        scope_none:restore()
+    end)
 end)

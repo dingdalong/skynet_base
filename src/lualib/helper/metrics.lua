@@ -771,4 +771,57 @@ function Metrics.render(families)
     return table.concat(lines, "\n") .. "\n"
 end
 
+---@return table?
+local function resolve_skynet()
+    local loaded = package.loaded["skynet"]
+    if type(loaded) == "table" then
+        return loaded
+    end
+    local ok, mod = pcall(require, "skynet")
+    if ok and type(mod) == "table" then
+        return mod
+    end
+    return nil
+end
+
+---记录一次耗时采样起点，优先使用 skynet.hpc() 纳秒单调时钟，其次退回 skynet.now()。
+---@return integer started
+---@return number scale
+function Metrics.clock_start()
+    local skynet = resolve_skynet()
+    if skynet then
+        if type(skynet.hpc) == "function" then
+            return skynet.hpc(), 1e9
+        end
+        if type(skynet.now) == "function" then
+            return skynet.now(), 100
+        end
+    end
+    return 0, 1
+end
+
+---计算自 Metrics.clock_start() 以来经过的秒数（时钟回退或无时钟源时返回 0）。
+---@param started integer
+---@param scale number
+---@return number
+function Metrics.clock_elapsed(started, scale)
+    local skynet = resolve_skynet()
+    if not skynet then
+        return 0
+    end
+    local now
+    if scale == 1e9 and type(skynet.hpc) == "function" then
+        now = skynet.hpc()
+    elseif scale == 100 and type(skynet.now) == "function" then
+        now = skynet.now()
+    else
+        return 0
+    end
+    local delta = now - started
+    if delta <= 0 then
+        return 0
+    end
+    return delta / scale
+end
+
 return Metrics

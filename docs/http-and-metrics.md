@@ -35,13 +35,13 @@
 
 - **注册、导出与单头合并（`helper.metrics`）**：
   - 支持 `Metrics:new(default_labels?)` / `Metrics.new(...)` / `Metrics(...)`；严格校验指标名（`^[A-Za-z_:][A-Za-z0-9_:]*$`）与标签名（`^[A-Za-z_][A-Za-z0-9_]*$`）。
-  - `define(name, kind, help)` 支持 `counter`、`gauge`、`histogram`；`inc(name, labels?, delta?, help?)`（`counter`，增量须 `>= 0`）、`set(name, labels?, value, help?)`（`gauge`）、热路径直方图 `Metrics.new_histogram(bounds?)`（默认延迟桶 `Metrics.LATENCY_BUCKETS`）+ `Metrics.observe(state, value)`（O(桶数) 零分配）+ `set_histogram(name, labels?, state, help?)`（禁止保留标签 `le`）与 `export()`（返回纯 Lua 指标族数组，可直接经 RPC 传递）。
+  - `define(name, kind, help)` 支持 `counter`、`gauge`、`histogram`；`inc(name, labels?, delta?, help?)`（`counter`，增量须 `>= 0`）、`set(name, labels?, value, help?)`（`gauge`）、热路径直方图 `Metrics.new_histogram(bounds?)`（默认延迟桶 `Metrics.LATENCY_BUCKETS`）+ `Metrics.observe(state, value)`（O(桶数) 零分配）+ `set_histogram(name, labels?, state, help?)`（禁止保留标签 `le`）+ 耗时计时辅助 `Metrics.clock_start()` / `Metrics.clock_elapsed(started, scale)`（优先 `skynet.hpc()`，次选 `skynet.now()`）与 `export()`（返回纯 Lua 指标族数组，可直接经 RPC 传递）。
   - `Metrics.merge(exports_list)` 合并多份导出（或 `Metrics` 实例），校验同名指标类型一致、保留首个非空 `help`，同标签 `counter` 求和、`gauge` 取最新值、`histogram` 在桶边界一致时求和（不一致断言失败，交由 `Node:metrics` 按单服务异常隔离）。
   - `Metrics.render(families)` 输出标准 Prometheus 文本格式：每个指标族仅输出一次 `# HELP` 与 `# TYPE`，指标名与标签键确定性排序，直方图展开为累计 `_bucket{...,le="..."}`（含 `+Inf`）、`_sum` 与 `_count`，自动转义标签值并带尾部换行。
 - **单服务与全节点聚合**：
   - `Service` 以 O(1) 统计 `skynet_service_commands_total`、`skynet_service_command_duration_seconds_sum`（未知命令归桶为 `__unknown__` 防止高基数爆炸）、`skynet_service_errors_total`、`skynet_service_active_commands`、`skynet_service_memory_bytes`，以及可选 `skynet_service_mqlen` / `skynet_service_tasks` / `skynet_service_cpu_seconds_total` / `skynet_service_messages_total`（绝不读取会重置内部标志的 `skynet.stat("endless")`）。
   - 业务服务可通过非让出的 `instance:metrics(service_label)` 钩子返回 `Metrics` 实例或导出数组，由框架自动合并；若服务在 `commands` 中显式声明 `metrics = true`，框架将让位给服务自定义命令。
-  - `Node:metrics(context, opts?)` 汇总进程级 `skynet_node_memory_bytes`（优先取 `skynet.memory.total()`，无 jemalloc 构建返回 0 时回退读取 `/proc/self/status` 的 `VmRSS`）并并行采集全节点已注册服务（默认 150 ticks 超时，短于外层 RPC 超时），自动跳过 `context.source` 避免节点内 HTTP 服务调用 `.main:metrics()` 时自调用死锁；对每个服务的导出在 `pcall` 内增量校验并合并，单个畸形、指标类型冲突或直方图桶边界不一致的服务仅记失败日志并标记 `skynet_service_up{service="..."} = 0`，不影响其余健康服务的全节点采集。
+  - `Node:metrics(context, opts?)` 分别按语义独立汇总进程级 `skynet_node_rss_bytes`（取自 Linux `/proc/self/status` `VmRSS`）与 `skynet_node_jemalloc_bytes`（仅在启用 jemalloc 且 `skynet.memory.total() > 0` 时上报，不与 RSS 混用同一指标名），并并行采集全节点已注册服务（默认 150 ticks 超时，短于外层 RPC 超时），自动跳过 `context.source` 避免节点内 HTTP 服务调用 `.main:metrics()` 时自调用死锁；对每个服务的导出在 `pcall` 内增量校验并合并，单个畸形、指标类型冲突或直方图桶边界不一致的服务仅记失败日志并标记 `skynet_service_up{service="..."} = 0`，不影响其余健康服务的全节点采集。
 - **容器内健康检查（`deploy/healthcheck.lua`）**：
   - 运行镜像不安装 `curl`，健康检查统一使用底座自带 `bin/lua` + `luaposix` 执行 `deploy/healthcheck.lua <port> [path] [timeout_sec]` 探活本机 `/healthz`（2xx 返回 0，其余返回 1）。
 
