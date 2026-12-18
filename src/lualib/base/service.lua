@@ -280,6 +280,12 @@ function Service:_execute(context, command, ...)
             finished = false,
         }, SERVICE_CLOSE_GUARD_MT)
         local _ = close_guard
+        if self.instance.begin_close then
+            local ok_begin, err_begin = xpcall(self.instance.begin_close, debug.traceback, self.instance)
+            if not ok_begin then
+                log.failure(SERVICE_NAME, "begin_close", err_begin)
+            end
+        end
         -- 先拒绝新业务命令并等待所有已受理的在途命令执行完毕，再调用 instance:close() 释放底层资源
         -- （避免数据库/Redis 等服务在在途读写完成前提前断开连接）。
         while self.active_commands > 0 do

@@ -21,6 +21,7 @@ if mode == "startup_slow" or mode == "startup_wait" then
     dofile("tests/fixtures/shutdown/main.lua")
 else
     local work_started, work_completed = false, false
+    local long_wait_started, long_wait_interrupted = false, false
     local close_started, ping_during_close = false, false
     local dispatch = skynet.dispatch
     skynet.dispatch = function(protocol, callback)
@@ -28,6 +29,10 @@ else
         dispatch(protocol, function(session, source, command, ...)
             if command == "work_started" then
                 work_started = true
+                return
+            end
+            if command == "long_wait_started" then
+                long_wait_started = true
                 return
             end
             if command == "close_started" then
@@ -38,7 +43,8 @@ else
         end)
     end
     node.init(function(instance)
-        local modes = mode == "in_flight" and { "normal" } or { "normal", mode }
+        local single = mode == "in_flight" or mode == "begin_close_interrupt"
+        local modes = single and { "normal" } or { "normal", mode }
         for index, value in ipairs(modes) do
             instance:launch("shutdown_worker", 1, {
                 mode = value,
@@ -55,6 +61,16 @@ else
                 work_completed = true
             end)
             while not work_started do
+                skynet.sleep(1)
+            end
+        elseif mode == "begin_close_interrupt" then
+            local worker = skynet.localname(".shutdown_worker_1")
+            skynet.fork(function()
+                local code, result = rpc.call_no_timeout(worker, "long_wait")
+                assert(code == base_error.succ and result == "interrupted")
+                long_wait_interrupted = true
+            end)
+            while not long_wait_started do
                 skynet.sleep(1)
             end
         elseif mode == "close_slow" then
@@ -86,6 +102,8 @@ else
             end
             if mode == "in_flight" then
                 assert(work_completed, "关闭必须等待在途请求完成")
+            elseif mode == "begin_close_interrupt" then
+                assert(long_wait_interrupted, "begin_close 必须打断长时间运行命令后正常关服")
             elseif mode == "close_slow" then
                 assert(ping_during_close, "close 期间必须继续处理 closing_commands")
             end

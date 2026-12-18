@@ -512,4 +512,83 @@ describe("service", function()
         assert.are.equal("mid", result[3])
         assert.is_nil(result[4])
     end)
+
+    it("begin_close 在进入 closing 后、等待在途命令前调用，可提前打断长命令", function()
+        local events = {}
+        local interrupted = false
+        instance.echo = function()
+            events[#events + 1] = "echo_start"
+            coroutine.yield()
+            events[#events + 1] = interrupted and "echo_interrupted" or "echo_normal"
+            return "done"
+        end
+        instance.begin_close = function()
+            events[#events + 1] = "begin_close"
+            -- 调用 begin_close 时已进入 closing，新业务命令必须已被拒绝。
+            assert.are.equal("closing", runtime.state)
+            assert.are.equal(base_error.invalid_command, runtime:invoke({ source = 8 }, "echo"))
+            interrupted = true
+        end
+        instance.close = function(self)
+            events[#events + 1] = "close"
+            self.closes = (self.closes or 0) + 1
+            return true
+        end
+
+        runtime:invoke({ source = 9 }, "init", {})
+        local handler = coroutine.create(function() runtime:dispatch(0, 8, "echo") end)
+        assert.is_true(coroutine.resume(handler))
+
+        local close_code
+        local closer = coroutine.create(function() close_code = runtime:invoke({ source = 9 }, "close") end)
+        assert.is_true(coroutine.resume(closer))
+        assert.is_true(interrupted)
+        assert.is_nil(close_code)
+        assert.are.equal(0, instance.closes or 0)
+
+        assert.is_true(coroutine.resume(handler))
+        assert.are.equal(base_error.succ, close_code)
+        assert.are.equal("closed", runtime.state)
+        assert.same({ "echo_start", "begin_close", "echo_interrupted", "close" }, events)
+    end)
+
+    it("begin_close 报错仅记录日志且不影响关服；关服失败后重试会再次调用", function()
+        local begin_calls = 0
+        local should_fail_close = true
+        instance.begin_close = function()
+            begin_calls = begin_calls + 1
+            if begin_calls == 1 then
+                error("begin_close_boom")
+            end
+        end
+        instance.close = function(self)
+            self.closes = (self.closes or 0) + 1
+            if should_fail_close then
+                return false
+            end
+            return true
+        end
+
+        runtime:invoke({ source = 9 }, "init", {})
+        local first_code, first_ok = runtime:invoke({ source = 9 }, "close")
+        assert.are.equal(base_error.call_fail, first_code)
+        assert.is_false(first_ok)
+        assert.are.equal(1, begin_calls)
+        assert.are.equal(1, instance.closes)
+        assert.matches("%[test%] begin_close 失败 error=.*begin_close_boom", logs[2])
+
+        should_fail_close = false
+        local retry_code, retry_ok = runtime:invoke({ source = 9 }, "close")
+        assert.are.equal(base_error.succ, retry_code)
+        assert.is_true(retry_ok)
+        assert.are.equal(2, begin_calls)
+        assert.are.equal(2, instance.closes)
+
+        -- 进入 closed 后不再重复调用 begin_close 或 close。
+        local again_code, again_ok = runtime:invoke({ source = 9 }, "close")
+        assert.are.equal(base_error.succ, again_code)
+        assert.is_true(again_ok)
+        assert.are.equal(2, begin_calls)
+        assert.are.equal(2, instance.closes)
+    end)
 end)

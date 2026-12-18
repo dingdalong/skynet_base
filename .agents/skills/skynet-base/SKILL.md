@@ -20,7 +20,7 @@ metadata:
 | 内部 HTTP 路由/服务端（`http_router`/`http_server`）、Prometheus 指标（`helper.metrics`、`Node:metrics`）与日志分级广播 | [http-and-metrics.md](../../../docs/http-and-metrics.md) |
 | 接入 `config.loader`（含 `secret_file`/`runtime.log_level`）、通过 `.database` 读写/建索引，或通过 `.redis` 与 `helper.redis_lock` 使用 Redis 缓存与 `<close>` 分布式锁 | [config-and-database.md](../../../docs/config-and-database.md) |
 | 配置必填 `cluster.auth`（`"none"` / `"allowlist"`）、统一本地/跨节点 `network.rpc`（`send`/`select_call`）、保序与断连重连 | [network.md](../../../docs/network.md) |
-| `helper/*`（加密/HMAC/哈希/定时器/按键队列/令牌桶/事件总线/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、`testkit/*` 与 `project.mk` | [helpers-native-and-testing.md](../../../docs/helpers-native-and-testing.md) |
+| `helper/*`（加密/HMAC/哈希/异步 DNS/定时器/按键队列/令牌桶/事件总线/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、`testkit/*` 与 `project.mk` | [helpers-native-and-testing.md](../../../docs/helpers-native-and-testing.md) |
 | 通用监控栈部署、Docker 标签自动发现、规则/看板目录接入与 Docker 日志/资源约定 | [monitoring.md](../../../docs/monitoring.md) |
 | 现场排障（卡/慢/内存/磁盘）联动 Grafana 看板、`skynet-console` 命令与 `docker system df` | [diagnostics.md](../../../docs/diagnostics.md) |
 | 底座预制环境镜像、离线导出/导入、独立接入、构建期校验、排障与 Submodule 防分叉纪律 | [README.md](../../../README.md) |

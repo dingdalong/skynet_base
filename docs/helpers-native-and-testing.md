@@ -13,6 +13,7 @@
 | 单调时钟令牌桶限流器 | `require("helper.token_bucket")` | [token_bucket.lua](../src/lualib/helper/token_bucket.lua) |
 | 快照安全、热修兼容的事件总线（含 `once`） | `require("helper.event_bus")` | [event_bus.lua](../src/lualib/helper/event_bus.lua) |
 | 基于 Redis 的 `<close>` 分布式锁守卫 | `require("helper.redis_lock")` | [redis_lock.lua](../src/lualib/helper/redis_lock.lua) |
+| 异步非阻塞 DNS 解析（hosts、`search`/`ndots`、IPv4/IPv6 回退与有界超时） | `require("helper.dns")` | [dns.lua](../src/lualib/helper/dns.lua) |
 | 内部 HTTP 路由、HTTP 服务与 Prometheus 指标 | `helper.http_router` / `http_server` / `metrics` | 详见 [内部 HTTP 服务、指标采集与日志分级](http-and-metrics.md) |
 | 加载、共享与编解码 Protobuf | `require("helper.protobuf")` | [protobuf.lua](../src/lualib/helper/protobuf.lua) |
 | 多实例工作服务轮询 / 按键一致性路由 | `require("helper.service_pool")` | [service_pool.lua](../src/lualib/helper/service_pool.lua) |
@@ -33,7 +34,11 @@
   - `helper.keyed_queue` 基于 `skynet.queue` + 引用计数 + 共享 `<close>` 守卫实现按键串行化；`try_run` 按 `max_pending` 提供非阻塞背压且豁免同协程重入，**严禁**对等待队列加超时（否则破坏 `skynet.queue` 内部队列导致永久死锁）。
   - `helper.token_bucket` 默认使用 `skynet.now() / 100` 单调时钟并对回退 `dt` 钳制为 0，切勿混用墙上时间 `os.time()`。
   - `helper.event_bus` 在 `emit` 时遍历快照并检查 `active` 标记，支持 `once()` 一次性订阅（回调执行前即退订防递归重入）以及派发中途安全 `off` / `off_target` / `clear`，所有回调经 `xpcall` 隔离并按 `target[method]` 动态查找。
-- **出站 HTTPS 与 DNS 避坑（[SB-005](../LESSONS.md#sb-005)）**：Skynet 内置 `ltls.c` 不校服务端证书，且域名建连在网络线程同步阻塞 DNS；内网 IP HTTP 可直连，公网 HTTPS 域名须走本机 Sidecar 出口代理。
+- **异步 DNS 与出站 HTTPS 避坑（[SB-005](../LESSONS.md#sb-005)）**：
+  - 对域名发起出站 `socket.open` 前统一先用 `require("helper.dns").resolve(host, { timeout_ticks = ... })` 解析出纯 IP（`[::1]` 会自动剥离方括号），再传给 `socket.open(ip, port)`，避免在唯一网络线程触发同步 `getaddrinfo` 阻塞；TLS SNI/证书校验与 HTTP `Host` 头仍使用原始域名。
+  - `helper.dns` 按「合法 IP 直通 → 自有 `hosts` → 记住的成功名与地址族（上限 256 条，失效自动回退）→ `resolv.conf` 的 `search`/`domain`/`ndots` 两轮（先全查 IPv4，全失败再查 IPv6）」解析，并在首次懒加载 `skynet.dns` 时关闭其内置 `DEFAULT_HOSTS`。
+  - **已知边界**：`Dns.configure({ nameserver, port, resolv_conf, hosts })` 会清空本地缓存，但底层 `skynet.dns.server()` 不会关闭已打开的 UDP 连接，因此 `nameserver`/`port` 须在首次远端查询前配置；底层 `skynet.dns` 仅使用第一个 `nameserver` 且不支持 UDP 截断后的 TCP 重试。
+  - Skynet 内置 `ltls.c` 客户端仍不校服务端 TLS 证书，业务项目须自行使用校验证书与主机名/IP 的 TLS 实现或走可信出口代理。
 - **Protobuf 只在主服务加载一次**：主服务调 `helper.protobuf.load(...)`，子服务调 `helper.protobuf.attach()` 接入共享只读 schema，避免每个服务 VM 重复解析 `.proto`。
 - **Skynet 内阻塞 I/O、进程派生与管道红线**：
   - 阻塞式 `io.popen`、`read`、`poll` 与 `wait` 会占住整个 Skynet 工作线程；服务内等待 I/O 须使用 Skynet 协程接口。
@@ -48,8 +53,8 @@
 - **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标（默认 `DEV_BUILD_NETWORK=none` 兜底零联网构建）；可用覆写变量为 `REPOSITORY`、`BASE_DIR`、`BASE_DEV_IMAGE`、`PROJECT_NAME`、`DOCKERFILE`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`DEV_BUILD_ARGS`、`DEV_BUILD_NETWORK`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
 - **模块隔离打桩**：离线单元测试统一用 `testkit.modules` 的 `Scope.new(overrides)`（值为 `false` 表示清空缓存强制重载被测模块），并在 `after_each` 或 `finally` 调用 `scope:restore()`，避免测试间互相污染 `package.loaded`。
 - **底座自身验证命令**：
-  - `make check`：一键执行底座完整门禁（纯净度与文档检查、镜像构建、单测、7 项集成冒烟、最小起手骨架验证与格式检查，与 CI 一致）。
+  - `make check`：一键执行底座完整门禁（纯净度与文档检查、镜像构建、单测、9 项集成冒烟、最小起手骨架验证、监控栈校验与格式检查，与 CI 一致）。
   - `make test`：跑全部底座离线 Busted 单测。
-  - `make test-integration`：跑 7 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期、关服、跨节点 `cluster.auth` 以及 HTTP/指标/辅助组件与 `network.rpc`）。
+  - `make test-integration`：跑 9 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期、关服、跨节点 `cluster.auth`、HTTP/指标/辅助组件与 `network.rpc`、`skynet-console` 以及异步 DNS）。
   - `make test-example`：验证 `examples/minimal/` 最小三层起手骨架的运行冒烟与示例镜像构建。
   - `make check-format`：校验底座源码与配置格式。

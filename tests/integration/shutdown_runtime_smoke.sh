@@ -53,7 +53,7 @@ wait_for_file() {
     exit 1
 }
 
-for mode in normal in_flight failure failure_recover close_slow slow_close startup_slow file_stop startup_wait closing_wait; do
+for mode in normal in_flight begin_close_interrupt failure failure_recover close_slow slow_close startup_slow file_stop startup_wait closing_wait; do
     runtime_log="$temp_dir/$mode.log"
     control_dir="$temp_dir/ctrl-$mode"
     mkdir -p "$control_dir"

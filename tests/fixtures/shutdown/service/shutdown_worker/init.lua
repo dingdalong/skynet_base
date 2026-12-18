@@ -4,7 +4,7 @@ local rpc = require("rpc")
 local base_error = require("base_error")
 
 local Worker = class()
-Worker.commands = { work = true, ping = true }
+Worker.commands = { work = true, long_wait = true, ping = true }
 Worker.closing_commands = { ping = true }
 
 function Worker:ctor()
@@ -15,6 +15,9 @@ function Worker:ctor()
     self.control_dir = nil
     self.dependency = nil
     self.close_attempts = 0
+    self.interrupting = false
+    self.wait_co = nil
+    self.begin_close_calls = 0
 end
 
 function Worker:init(params)
@@ -41,6 +44,31 @@ function Worker:work()
     skynet.sleep(10)
     assert(not self.closed_resource, "在途命令完成前绝不能提前释放底层资源")
     return "work_done"
+end
+
+function Worker:long_wait()
+    if self.observer then
+        skynet.send(self.observer, "lua", "long_wait_started")
+    end
+    if not self.interrupting then
+        local co = coroutine.running()
+        self.wait_co = co
+        skynet.wait(co)
+        self.wait_co = nil
+    end
+    assert(self.interrupting, "长命令必须由 begin_close 提前唤醒")
+    assert(not self.closed_resource, "长命令退出前绝不能提前调用 close")
+    return "interrupted"
+end
+
+function Worker:begin_close()
+    self.begin_close_calls = self.begin_close_calls + 1
+    self.interrupting = true
+    local co = self.wait_co
+    if co then
+        self.wait_co = nil
+        skynet.wakeup(co)
+    end
 end
 
 function Worker:ping()

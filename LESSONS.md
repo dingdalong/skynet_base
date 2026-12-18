@@ -40,6 +40,6 @@ Verified · Seen: 1× (2026-12-09)
 
 ### SB-005 Skynet `ltls.c` 不校证书且域名建连在网络线程同步阻塞 DNS
 
-Skynet 内置 `ltls.c` 客户端默认未校验服务端 TLS 证书（存在中间人风险），且 `socket_server.c` 对域名建连会在唯一的网络线程中执行同步 `getaddrinfo` 阻塞 DNS 解析，慢 DNS 会直接卡住整节点网络吞吐。内网直连可按 IP 走 HTTP；公网 HTTPS 域名请求须统一经本机 Sidecar 出口代理负责证书校验、连接池与异步 DNS 解析。 [helpers-native-and-testing.md](docs/helpers-native-and-testing.md)
+Skynet 内置 `ltls.c` 客户端默认未校验服务端 TLS 证书（存在中间人风险），且 `socket_server.c` 对域名建连会在唯一的网络线程中执行同步 `getaddrinfo` 阻塞 DNS 解析，慢 DNS 会直接卡住整节点网络吞吐。对域名发起 `socket.open` 前须统一经 `helper.dns.resolve` 异步解析为纯 IP（兼顾 `hosts`、`search`/`ndots`、末尾点剥离与有界超时），TLS 证书与主机名校验仍由业务项目自行负责（保留原域名作 SNI 与证书比对）或交由可信出口代理。 [dns.lua](src/lualib/helper/dns.lua)、[helpers-native-and-testing.md](docs/helpers-native-and-testing.md)
 
 Verified · Seen: 1× (2026-12-12)

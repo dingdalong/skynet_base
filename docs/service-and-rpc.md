@@ -24,7 +24,8 @@
 4. 对外命令方法的**第一个参数永远是 `context`**（`{ source, session }`），随后才是业务参数。
 5. 实现可选生命周期方法与可观测性钩子：
    - `init(params)`：由 `node:launch` 同步调用（当 `count > 1` 或使用 `node:launch_indexed` 时，自动向 `params` 浅拷贝注入 `index = i`），完成后服务进入 `ready` 状态。
-   - `close()`：单阶段关服时由 `Node:close` 按启动**逆序**逐个调用；框架会先拒绝新业务并等待已受理的在途 `active_commands` 归零，再执行 `close()`（并在 `close()` 期间若有 `closing_commands` 在途时收尾等待其归零）。若 `close()` 失败，服务进入 `failed` 态并允许所有者再次调用 `close` 重试；一旦成功进入 `closed` 态则永不重复执行。
+   - `begin_close()`：可选的关服前通知钩子，在服务进入 `closing` 状态（已开始拒绝新业务）之后、等待在途 `active_commands` 归零之前调用；仅用于置位标志或唤醒长耗时命令使其尽快退出，不得发起 RPC，且须支持关服失败后人工重试时重复调用；其抛错仅记日志，不影响后续排空与 `close()`。
+   - `close()`：单阶段关服时由 `Node:close` 按启动**逆序**逐个调用；框架会先拒绝新业务、调用可选的 `begin_close()` 并等待已受理的在途 `active_commands` 归零，再执行 `close()`（并在 `close()` 期间若有 `closing_commands` 在途时收尾等待其归零）。若 `close()` 失败，服务进入 `failed` 态并允许所有者再次调用 `close` 重试；一旦成功进入 `closed` 态则永不重复执行。
    - `status()`：自定义 `ready` 时的状态文案。
    - `metrics(service_label)`：可选非让出指标钩子，返回 `helper.metrics` 实例或导出数组，与框架内建命令/内存指标自动合并（详见 [内部 HTTP 服务、指标采集与日志分级](http-and-metrics.md)）。
 6. 框架默认提供内建命令 `status`、`metrics` 与 `set_log_level`（若服务在 `commands` 显式声明同名命令，框架会让位给服务自身实现）。
