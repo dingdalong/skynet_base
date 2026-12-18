@@ -9,7 +9,6 @@ describe("node", function()
         launched, calls, named, forks, exits, logs, waiting = {}, {}, {}, {}, {}, {}, {}
         files = {
             ["/ctrl/skynet-hotfix"] = "stale\nsrc/old.lua\n",
-            ["/ctrl/skynet-stop"] = "",
         }
         failure, now, debug_installed = nil, 0, false
         watcher = {
@@ -172,7 +171,6 @@ describe("node", function()
             { "coordinator" }, { "transport" }, { "entry" } }, launched)
         assert.are.equal("", files["/ctrl/skynet-ready"])
         assert.is_nil(files["/ctrl/skynet-hotfix"])
-        assert.is_nil(files["/ctrl/skynet-stop"])
         assert.same({ workers = { 11, 12 } }, calls[4][3])
         assert.same({ coordinators = { 13 }, transports = { 14 } }, calls[6][3])
         assert.are.equal(1, named[".main"])

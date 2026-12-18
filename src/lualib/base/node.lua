@@ -155,7 +155,9 @@ function Node:init(start_services)
     local config = require("etc.cfg")
     skynet.register(".main")
     self.control_dir = config.runtime.control_dir
-    for _, name in ipairs({ "skynet-ready", "skynet-stop", "skynet-hotfix", "skynet-hotfix-result" }) do
+    -- 陈旧的 skynet-stop 由容器入口脚本在启动前清理；此处不删 skynet-stop，
+    -- 保证启动途中收到停机信号写入的停服请求在就绪后能立即生效。
+    for _, name in ipairs({ "skynet-ready", "skynet-hotfix", "skynet-hotfix-result" }) do
         os.remove(self.control_dir .. "/" .. name)
     end
     if config.runtime.debug_console_port then
