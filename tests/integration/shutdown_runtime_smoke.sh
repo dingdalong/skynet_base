@@ -147,8 +147,8 @@ for mode in normal in_flight failure failure_recover close_slow slow_close start
     fi
 done
 
-# 测试 deploy/entrypoint.sh 停机信号翻译：就绪后停、启动途中停、关服途中再收信号
-for mode in entrypoint_ready entrypoint_startup entrypoint_repeated_term; do
+# 测试 deploy/entrypoint.sh 停机信号翻译：就绪后停、启动途中停、关服途中再收信号、关服失败后再次发信号恢复
+for mode in entrypoint_ready entrypoint_startup entrypoint_repeated_term entrypoint_failure_recover; do
     runtime_log="$temp_dir/$mode.log"
     control_dir="$temp_dir/ctrl-$mode"
     mkdir -p "$control_dir"
@@ -163,6 +163,9 @@ for mode in entrypoint_ready entrypoint_startup entrypoint_repeated_term; do
             ;;
         entrypoint_repeated_term)
             fixture_mode="file_slow_close"
+            ;;
+        entrypoint_failure_recover)
+            fixture_mode="failure_recover"
             ;;
     esac
     NODE_CONTROL_DIR="$control_dir" \
@@ -181,6 +184,8 @@ for mode in entrypoint_ready entrypoint_startup entrypoint_repeated_term; do
         entrypoint_startup)
             wait_for_marker SHUTDOWN_FIXTURE_INIT_WAITING
             kill -TERM "$runtime_pid"
+            # 启动途中重复发信号也不应叠加多个后台观察者。
+            kill -TERM "$runtime_pid"
             wait_for_marker SHUTDOWN_FIXTURE_INIT_FINISHED
             ;;
         entrypoint_repeated_term)
@@ -193,6 +198,22 @@ for mode in entrypoint_ready entrypoint_startup entrypoint_repeated_term; do
                 exit 1
             fi
             kill -TERM "$runtime_pid"
+            kill -TERM "$runtime_pid"
+            ;;
+        entrypoint_failure_recover)
+            wait_for_marker SHUTDOWN_FIXTURE_READY
+            wait_for_file "$control_dir/skynet-ready"
+            kill -TERM "$runtime_pid"
+            wait_for_marker '优雅关服失败'
+            # 确认失败暂停态不会自动重试；恢复条件就绪后再次发 SIGTERM 应直接触发二次关服退出。
+            sleep 0.4
+            if grep -Fq 'attempt=2' "$runtime_log"; then
+                printf 'shutdown mode=%s 关服失败后意外自动重试\n' "$mode" >&2
+                exit 1
+            fi
+            touch "$control_dir/allow-recover"
+            kill -TERM "$runtime_pid"
+            wait_for_marker 'SHUTDOWN_FIXTURE_CLOSE_RECOVERED attempt=2'
             ;;
     esac
 

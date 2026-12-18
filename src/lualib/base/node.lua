@@ -470,6 +470,8 @@ function Node:shutdown(_)
         local ok_close, res = xpcall(self.close, debug.traceback, self)
         local succeeded = ok_close and res == true
         if not succeeded then
+            -- 清除关服进行期间可能收到的重复 skynet-stop，避免失败暂停态在下一轮轮询被自动重放。
+            os.remove(self.control_dir .. "/skynet-stop")
             self.shutdown_started = false
             log.failure(
                 SERVICE_NAME,
