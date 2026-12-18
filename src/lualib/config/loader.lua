@@ -345,13 +345,15 @@ end
 function Loader.mongo_database_env()
     local host = Loader.env("MONGO_HOST")
     local port = Loader.env_number("MONGO_PORT")
+    local username = Loader.env("MONGO_USERNAME")
     local password = Loader.secret_file("MONGO_ROOT_PASSWORD_FILE")
-    if not host and port == nil and not password then
+    if not host and port == nil and not username and not password then
         return nil
     end
     return {
         host = host,
         port = port,
+        username = username,
         password = password,
     }
 end

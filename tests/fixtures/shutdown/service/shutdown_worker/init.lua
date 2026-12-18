@@ -83,6 +83,11 @@ function Worker:close()
     if self.mode == "slow_close" then
         skynet.sleep(350)
     end
+    if self.mode == "file_slow_close" then
+        io.stderr:write("SHUTDOWN_FIXTURE_CLOSE_SLOW_START\n")
+        io.stderr:flush()
+        skynet.sleep(150)
+    end
     if self.mode == "closing_wait" then
         io.stderr:write("SHUTDOWN_FIXTURE_CLOSE_WAITING\n")
         io.stderr:flush()

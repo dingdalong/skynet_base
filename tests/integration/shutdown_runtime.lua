@@ -69,7 +69,13 @@ else
             end)
         end
         skynet.fork(function()
-            if mode == "file_stop" or mode == "closing_wait" or mode == "failure" or mode == "failure_recover" then
+            if
+                mode == "file_stop"
+                or mode == "file_slow_close"
+                or mode == "closing_wait"
+                or mode == "failure"
+                or mode == "failure_recover"
+            then
                 io.stderr:write("SHUTDOWN_FIXTURE_READY\n")
                 io.stderr:flush()
                 return

@@ -37,8 +37,8 @@ COPY src/clusteragent.lua src/clustersender.lua ./src/
 COPY src/service/init.lua ./src/service/init.lua
 COPY src/service/database ./src/service/database
 COPY src/service/redis ./src/service/redis
-COPY deploy/check_modules.lua deploy/console.sh deploy/healthcheck.lua deploy/stamp-version.sh ./deploy/
-ENTRYPOINT ["../skynet_base/3rd/skynet/skynet"]
+COPY deploy/check_modules.lua deploy/console.sh deploy/entrypoint.sh deploy/healthcheck.lua deploy/stamp-version.sh ./deploy/
+ENTRYPOINT ["/opt/skynet/server/skynet_base/deploy/entrypoint.sh"]
 
 FROM build-tools AS dev-tools
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \

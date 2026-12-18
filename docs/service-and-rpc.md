@@ -47,4 +47,4 @@
   - `rpc.send`：异步单向投递，返回成功只代表进入 Skynet 队列。
 - **总是检查返回值首位的错误码**（成功为 `base_error.succ`），失败分支必须用 `log.failure` 记录关键方法与标识。
 - **防协程重入**：每次 `rpc.call*`、`skynet.sleep`、socket 读写都会让出协程；对同一业务主键的写操作优先复用 `helper.keyed_queue`（基于 `skynet.queue` + `<close>` 守卫）。
-- **控制文件约定**：`node.init` 就绪后写 `<control_dir>/skynet-ready`，轮询 `<control_dir>/skynet-stop` 触发优雅关服，轮询 `<control_dir>/skynet-hotfix` 触发热修。开始关服时立即删除 `skynet-ready`；若某个服务关闭失败，立即停止关闭后续依赖服务并保持进程存活、输出失败日志（同时触发已注册的告警钩子），待人工修复依赖后再次写入 `skynet-stop` 或调用 `console.sh stop` 从失败处继续（已成功关闭的服务直接跳过），全部成功后以退出码 `0` 退出。
+- **控制文件与容器信号约定**：`node.init` 就绪后写 `<control_dir>/skynet-ready`，轮询 `<control_dir>/skynet-stop` 触发优雅关服，轮询 `<control_dir>/skynet-hotfix` 触发热修。`runtime` 镜像默认经 `deploy/entrypoint.sh` 启动，自动将容器 `SIGTERM`/`SIGINT` 翻译为 `skynet-stop` 且不强杀进程（若信号到达时节点尚未就绪，则待 `skynet-ready` 写出后再次补写）。开始关服时立即删除 `skynet-ready`；若某个服务关闭失败，立即停止关闭后续依赖服务并保持进程存活、输出失败日志（同时触发已注册的告警钩子），待人工修复依赖后再次写入 `skynet-stop` 或调用 `console.sh stop` 从失败处继续（已成功关闭的服务直接跳过），全部成功后以退出码 `0` 退出。

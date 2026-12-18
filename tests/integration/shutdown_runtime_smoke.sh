@@ -146,4 +146,79 @@ for mode in normal in_flight failure failure_recover close_slow slow_close start
         exit 1
     fi
 done
-printf '%s\n' 'Skynet 无超时启动与单阶段关闭、closing_commands、控制文件关服与强杀测试通过'
+
+# 测试 deploy/entrypoint.sh 停机信号翻译：就绪后停、启动途中停、关服途中再收信号
+for mode in entrypoint_ready entrypoint_startup entrypoint_repeated_term; do
+    runtime_log="$temp_dir/$mode.log"
+    control_dir="$temp_dir/ctrl-$mode"
+    mkdir -p "$control_dir"
+    case "$mode" in
+        entrypoint_ready)
+            fixture_mode="file_stop"
+            ;;
+        entrypoint_startup)
+            fixture_mode="startup_slow"
+            # 预先写入残留控制文件，确认 entrypoint.sh 启动前会清理掉，不会误判已就绪。
+            touch "$control_dir/skynet-ready" "$control_dir/skynet-stop"
+            ;;
+        entrypoint_repeated_term)
+            fixture_mode="file_slow_close"
+            ;;
+    esac
+    NODE_CONTROL_DIR="$control_dir" \
+        SHUTDOWN_TEST_MODE="$fixture_mode" \
+        SHUTDOWN_TEST_CONTROL_PORT="$port" \
+        SHUTDOWN_TEST_CONTROL_DIR="$control_dir" \
+        ./deploy/entrypoint.sh tests/integration/shutdown_runtime.config >"$runtime_log" 2>&1 &
+    runtime_pid=$!
+
+    case "$mode" in
+        entrypoint_ready)
+            wait_for_marker SHUTDOWN_FIXTURE_READY
+            wait_for_file "$control_dir/skynet-ready"
+            kill -TERM "$runtime_pid"
+            ;;
+        entrypoint_startup)
+            wait_for_marker SHUTDOWN_FIXTURE_INIT_WAITING
+            kill -TERM "$runtime_pid"
+            wait_for_marker SHUTDOWN_FIXTURE_INIT_FINISHED
+            ;;
+        entrypoint_repeated_term)
+            wait_for_marker SHUTDOWN_FIXTURE_READY
+            wait_for_file "$control_dir/skynet-ready"
+            kill -TERM "$runtime_pid"
+            wait_for_marker SHUTDOWN_FIXTURE_CLOSE_SLOW_START
+            if [ -f "$control_dir/skynet-ready" ]; then
+                printf 'shutdown mode=%s 关服开始后未删除 skynet-ready\n' "$mode" >&2
+                exit 1
+            fi
+            kill -TERM "$runtime_pid"
+            ;;
+    esac
+
+    attempt=0
+    while kill -0 "$runtime_pid" 2>/dev/null; do
+        if [ "$attempt" -ge 400 ]; then
+            printf 'shutdown mode=%s entrypoint 进程未按预期退出\n' "$mode" >&2
+            exit 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 0.05
+    done
+    status=0
+    wait "$runtime_pid" || status=$?
+    runtime_pid=
+    if [ "$status" -ne 0 ]; then
+        printf 'shutdown mode=%s status=%s expected=0\n' "$mode" "$status" >&2
+        exit 1
+    fi
+    grep -Fq "清理完成 succeeded=true" "$runtime_log" || {
+        printf 'shutdown mode=%s 缺少优雅关服完成日志\n' "$mode" >&2
+        exit 1
+    }
+    grep -Fq "SHUTDOWN_FIXTURE_CLOSED $fixture_mode" "$runtime_log" || {
+        printf 'shutdown mode=%s 缺少 worker 优雅关闭日志\n' "$mode" >&2
+        exit 1
+    }
+done
+printf '%s\n' 'Skynet 无超时启动与单阶段关闭、closing_commands、控制文件与 entrypoint 信号关服测试通过'

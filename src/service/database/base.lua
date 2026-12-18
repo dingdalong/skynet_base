@@ -3,7 +3,7 @@ local mongo = require("skynet.db.mongo")
 local bson = require("bson")
 local log = require("log")
 
-local WRITE_CONCERN = { w = 1, j = true }
+local WRITE_CONCERN = { w = "majority", j = true, wtimeout = 10000 }
 
 local FIND_OPTION_KEYS = {
     projection = "table",

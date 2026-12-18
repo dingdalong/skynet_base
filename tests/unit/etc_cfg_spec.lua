@@ -223,7 +223,7 @@ describe("config.loader", function()
         end, "cluster.exposed.%.entry.commands.update")
     end)
 
-    it("mongo_database_env 仅读取 MONGO_ROOT_PASSWORD_FILE 并去掉末尾换行", function()
+    it("mongo_database_env 读取地址、账号与 MONGO_ROOT_PASSWORD_FILE 并去掉末尾换行", function()
         local path = os.tmpname()
         local empty_path = os.tmpname()
         local saved_getenv = os.getenv
@@ -240,16 +240,27 @@ describe("config.loader", function()
         os.getenv = function(name)
             if name == "MONGO_HOST" then return "127.0.0.1" end
             if name == "MONGO_PORT" then return "27017" end
+            if name == "MONGO_USERNAME" then return "game_app" end
             if name == "MONGO_ROOT_PASSWORD_FILE" then return path end
             return nil
         end
         assert.same({
             host = "127.0.0.1",
             port = 27017,
+            username = "game_app",
             password = "secret-from-file",
         }, loader.mongo_database_env())
 
-        -- 未设置密码文件时返回 nil
+        -- 仅设置 MONGO_USERNAME 时也能返回覆盖
+        os.getenv = function(name)
+            if name == "MONGO_USERNAME" then return "app_user" end
+            return nil
+        end
+        assert.same({
+            username = "app_user",
+        }, loader.mongo_database_env())
+
+        -- 未设置环境变量时返回 nil
         os.getenv = function()
             return nil
         end

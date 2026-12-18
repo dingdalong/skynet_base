@@ -164,7 +164,7 @@ describe("database.base", function()
             assert.is_false(kv.new)
             assert.same({ value = 1 }, kv.fields)
             assert.same(table.pack("created_at", -1, "_id", 1), kv.sort.__bson_ordered)
-            assert.same({ w = 1, j = true }, kv.writeConcern)
+            assert.same({ w = "majority", j = true, wtimeout = 10000 }, kv.writeConcern)
 
             -- 命中文档时原样返回
             next_reply = {
@@ -272,7 +272,7 @@ describe("database.base", function()
             assert.are.equal("deletes", call[3])
             assert.same({ q = { _id = "s1" }, limit = 1 }, call[4][1].__bson_encoded)
             assert.are.equal("writeConcern", call[5])
-            assert.same({ w = 1, j = true }, call[6])
+            assert.same({ w = "majority", j = true, wtimeout = 10000 }, call[6])
 
             assert.has_error(function() db_service:delete_one({}, "sessions", {}) end)
             assert.has_error(function() db_service:delete_one({}, "sessions", nil) end)
@@ -440,7 +440,7 @@ describe("database.base", function()
             assert.is_true(docs[3].unique)
 
             assert.are.equal("writeConcern", call[5])
-            assert.same({ w = 1, j = true }, call[6])
+            assert.same({ w = "majority", j = true, wtimeout = 10000 }, call[6])
         end)
 
         it("拒绝无序多键 map、非法选项并在失败时仅暴露错误码", function()

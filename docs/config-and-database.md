@@ -27,7 +27,7 @@
 
 ### 可复用的校验器（都在 `loader.lua`）
 
-- 环境变量读取：`env`、`env_number`、`secret_file(env_name, opts?)`（支持 `required`/`field`，自动去除末尾 `CRLF` 并拦截空密钥文件）、`cluster_peer`、`mongo_database_env`、`redis_env`（支持 `REDIS_HOST`/`REDIS_PORT`/`REDIS_DB`/`REDIS_USERNAME`/`REDIS_PASSWORD_FILE`/`REDIS_CLUSTER_NODES`/`REDIS_KEY_PREFIX`，空字符串自动视为 `nil`）；底座 `base_env()` 同时支持 `NODE_CONTROL_DIR`、`SKYNET_DEBUG_CONSOLE_PORT` 与 `SKYNET_LOG_LEVEL`。
+- 环境变量读取：`env`、`env_number`、`secret_file(env_name, opts?)`（支持 `required`/`field`，自动去除末尾 `CRLF` 并拦截空密钥文件）、`cluster_peer`、`mongo_database_env`（支持 `MONGO_HOST`/`MONGO_PORT`/`MONGO_USERNAME`/`MONGO_ROOT_PASSWORD_FILE`）、`redis_env`（支持 `REDIS_HOST`/`REDIS_PORT`/`REDIS_DB`/`REDIS_USERNAME`/`REDIS_PASSWORD_FILE`/`REDIS_CLUSTER_NODES`/`REDIS_KEY_PREFIX`，空字符串自动视为 `nil`）；底座 `base_env()` 同时支持 `NODE_CONTROL_DIR`、`SKYNET_DEBUG_CONSOLE_PORT` 与 `SKYNET_LOG_LEVEL`。
 - 类型与格式校验：`integer_field`、`string_field`、`table_field`、`boolean_field`、`endpoint_field`（`host:port`）、`safe_absolute_path`（禁 `..`）；`runtime.log_level` 默认 `"info"`，仅允许 `"debug"|"info"|"warn"|"error"`。
 - 单元测试直接调用纯函数 `loader.build(common, override, schema, env)`，无需污染进程环境变量。
 
@@ -45,7 +45,7 @@
 业务服务统一用 `rpc.call(".database", cmd, collection, ...)`（关键持久化用 `rpc.call_no_timeout`）调用基类命令：
 
 - 查询：`find(collection, filter, opts_or_projection?)`（支持投影表或 `{ projection, sort, skip, limit }` 选项，其中 `sort` 仅接受空表、单键 map 或有序键数组，拒绝无序多键 map）、`find_one(collection, filter, projection?)`、`find_page(collection, filter, after?)`（按 `_id` 游标分页，单页上限 64 条或 1 MiB，避免超大 RPC 帧）。
-- 写入与原子操作：`insert`、`replace_one`、`store_fields(collection, key, fields, opts?)`（默认 `upsert = true`，返回匹配/影响条数）、`update_fields(collection, filter, fields, opts?)`（默认 `upsert = false`，返回 `matched, modified`，适用于条件/CAS 更新）、`delete_one(collection, filter)`（校验非空 `filter` 且 `limit = 1`）、`find_and_modify(collection, opts)`（白名单校验 `query`/`sort`/`remove`/`update`/`new`/`fields`/`upsert`，`sort` 同样拒绝无序多键 map，并将 `bson.null` 归一化为 `nil`）；全部写入均内置 `writeConcern: { w = 1, j = true }`。
+- 写入与原子操作：`insert`、`replace_one`、`store_fields(collection, key, fields, opts?)`（默认 `upsert = true`，返回匹配/影响条数）、`update_fields(collection, filter, fields, opts?)`（默认 `upsert = false`，返回 `matched, modified`，适用于条件/CAS 更新）、`delete_one(collection, filter)`（校验非空 `filter` 且 `limit = 1`）、`find_and_modify(collection, opts)`（白名单校验 `query`/`sort`/`remove`/`update`/`new`/`fields`/`upsert`，`sort` 同样拒绝无序多键 map，并将 `bson.null` 归一化为 `nil`）；全部写入均内置 `writeConcern: { w = "majority", j = true, wtimeout = 10000 }`。
 
 ### 何时继承 `database.base`
 
