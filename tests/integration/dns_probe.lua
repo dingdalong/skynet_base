@@ -110,9 +110,8 @@ skynet.start(function()
         support.write(hosts_path, "127.0.0.9 hosts-hit.local\n")
         support.write(resolv_path, "search demo.svc.cluster.local cluster.local.\noptions timeout:2 ndots:5\n")
 
+        require("skynet.dns").server("127.0.0.1", dns_port)
         dns.configure({
-            nameserver = "127.0.0.1",
-            port = dns_port,
             resolv_conf = resolv_path,
             hosts = hosts_path,
         })

@@ -5,36 +5,25 @@ local DEFAULT_NDOTS = 1
 local MAX_NDOTS = 15
 local MAX_DOMAIN_LEN = 253
 local MAX_LABEL_LEN = 63
-local MAX_RESOLVED_CACHE = 256
 
 ---@class helper.DnsResolveOptions
 ---@field timeout_ticks integer? 总解析超时（厘秒，默认 3000）
 
 ---@class helper.DnsConfigureOptions
----@field nameserver string? 上游 DNS 服务器地址（须在首次远端查询前配置，因 `skynet.dns.server` 不会关闭已打开的 UDP 连接）
----@field port integer? 上游 DNS 服务器端口（默认 53）
 ---@field resolv_conf string? `resolv.conf` 文件路径（默认 `/etc/resolv.conf`）
 ---@field hosts string? `hosts` 文件路径（默认 `/etc/hosts`）
-
----@class helper.DnsResolvedEntry
----@field name string 最近一次查成功的完整域名
----@field ipv6 boolean 该结果对应的记录类型（false=A，true=AAAA）
 
 ---@class helper.DnsResolvConfig
 ---@field search string[] 搜索域列表（已去末尾点）
 ---@field ndots integer glibc ndots 阈值（0..15）
 
 ---@class helper.DnsState
----@field nameserver string?
----@field port integer?
 ---@field resolv_conf string
 ---@field hosts_path string
 ---@field hosts_loaded boolean
 ---@field hosts_table table<string, { ipv4: string?, ipv6: string? }>?
 ---@field resolv_loaded boolean
 ---@field resolv_cfg helper.DnsResolvConfig?
----@field resolved_cache table<string, helper.DnsResolvedEntry>
----@field resolved_count integer
 ---@field skynet_dns table?
 
 local module_name = ...
@@ -43,16 +32,12 @@ local existing = (type(module_name) == "string" and package.loaded[module_name])
 ---@type helper.DnsState
 local state = type(existing) == "table" and type(existing._state) == "table" and existing._state
     or {
-        nameserver = nil,
-        port = nil,
         resolv_conf = DEFAULT_RESOLV_CONF,
         hosts_path = DEFAULT_HOSTS,
         hosts_loaded = false,
         hosts_table = nil,
         resolv_loaded = false,
         resolv_cfg = nil,
-        resolved_cache = {},
-        resolved_count = 0,
         skynet_dns = nil,
     }
 
@@ -336,31 +321,6 @@ local function build_candidates(clean_host, has_trailing_dot, resolv)
     return candidates
 end
 
----@param raw_key string
----@param resolved_name string
----@param ipv6 boolean
-local function remember_resolved(raw_key, resolved_name, ipv6)
-    if state.resolved_cache[raw_key] == nil then
-        if state.resolved_count >= MAX_RESOLVED_CACHE then
-            state.resolved_cache = {}
-            state.resolved_count = 0
-        end
-        state.resolved_count = state.resolved_count + 1
-    end
-    state.resolved_cache[raw_key] = {
-        name = resolved_name,
-        ipv6 = ipv6,
-    }
-end
-
----@param raw_key string
-local function forget_resolved(raw_key)
-    if state.resolved_cache[raw_key] ~= nil then
-        state.resolved_cache[raw_key] = nil
-        state.resolved_count = math.max(0, state.resolved_count - 1)
-    end
-end
-
 ---@return table
 local function get_skynet_dns()
     if state.skynet_dns ~= nil then
@@ -369,9 +329,6 @@ local function get_skynet_dns()
     local skynet_dns = require("skynet.dns")
     -- 关闭 skynet.dns 内置 /etc/hosts 解析（避免绕过本模块 hosts 配置及遗漏关闭文件句柄）。
     skynet_dns.DEFAULT_HOSTS = false
-    if state.nameserver ~= nil then
-        skynet_dns.server(state.nameserver, state.port)
-    end
     state.skynet_dns = skynet_dns
     return skynet_dns
 end
@@ -437,29 +394,14 @@ local function query_one(skynet, skynet_dns, candidate, ipv6, remaining_ticks)
     return result_ip, result_err, false
 end
 
----配置 DNS 解析参数（主要用于测试或特殊部署）并清空本地解析缓存。
----注意：`nameserver` 与 `port` 必须在首次远端查询前配置，因底层 `skynet.dns.server()` 不会关闭已打开的 UDP 连接。
+---配置 `resolv.conf` 与 `hosts` 文件路径（主要用于测试或特殊部署）并清空本地文件缓存。
 ---@param opts helper.DnsConfigureOptions?
 function Dns.configure(opts)
     assert(opts == nil or type(opts) == "table", "dns.configure 选项必须是 table 或 nil")
     if opts == nil then
-        state.nameserver = nil
-        state.port = nil
         state.resolv_conf = DEFAULT_RESOLV_CONF
         state.hosts_path = DEFAULT_HOSTS
     else
-        if opts.nameserver ~= nil then
-            assert(type(opts.nameserver) == "string" and opts.nameserver ~= "", "dns nameserver 必须是非空字符串")
-            state.nameserver = opts.nameserver
-            state.port = nil
-        end
-        if opts.port ~= nil then
-            assert(
-                type(opts.port) == "number" and opts.port % 1 == 0 and opts.port >= 1 and opts.port <= 65535,
-                "dns port 必须是 1..65535 的整数"
-            )
-            state.port = opts.port
-        end
         if opts.resolv_conf ~= nil then
             assert(type(opts.resolv_conf) == "string" and opts.resolv_conf ~= "", "dns resolv_conf 必须是非空字符串")
             state.resolv_conf = opts.resolv_conf
@@ -474,17 +416,6 @@ function Dns.configure(opts)
     state.hosts_table = nil
     state.resolv_loaded = false
     state.resolv_cfg = nil
-    state.resolved_cache = {}
-    state.resolved_count = 0
-
-    if state.skynet_dns ~= nil then
-        if state.nameserver ~= nil then
-            state.skynet_dns.server(state.nameserver, state.port)
-        end
-        if type(state.skynet_dns.flush) == "function" then
-            state.skynet_dns.flush()
-        end
-    end
 end
 
 ---异步解析主机名为可直接传给 `socket.open(ip, port)` 的纯 IP 地址，不阻塞 Skynet 网络线程。
@@ -531,24 +462,7 @@ function Dns.resolve(host, opts)
     local skynet = require("skynet")
     local skynet_dns = get_skynet_dns()
     local deadline = skynet.now() + timeout_ticks
-    local raw_key = host:lower()
     local last_err
-
-    local skipped_name, skipped_ipv6
-    local remembered = state.resolved_cache[raw_key]
-    if remembered then
-        local remaining = deadline - skynet.now()
-        local ip, err, timed_out = query_one(skynet, skynet_dns, remembered.name, remembered.ipv6, remaining)
-        if ip then
-            return ip, nil
-        end
-        if timed_out then
-            return nil, "dns resolve timeout: " .. host
-        end
-        last_err = err
-        skipped_name, skipped_ipv6 = remembered.name, remembered.ipv6
-        forget_resolved(raw_key)
-    end
 
     local resolv = load_resolv_conf()
     local candidates = build_candidates(clean_host, has_trailing_dot, resolv)
@@ -556,21 +470,18 @@ function Dns.resolve(host, opts)
     for _, ipv6 in ipairs({ false, true }) do
         for index = 1, #candidates do
             local candidate = candidates[index]
-            if not (candidate == skipped_name and ipv6 == skipped_ipv6) then
-                local remaining = deadline - skynet.now()
-                if remaining <= 0 then
-                    return nil, "dns resolve timeout: " .. host
-                end
-                local ip, err, timed_out = query_one(skynet, skynet_dns, candidate, ipv6, remaining)
-                if ip then
-                    remember_resolved(raw_key, candidate, ipv6)
-                    return ip, nil
-                end
-                if timed_out then
-                    return nil, "dns resolve timeout: " .. host
-                end
-                last_err = err
+            local remaining = deadline - skynet.now()
+            if remaining <= 0 then
+                return nil, "dns resolve timeout: " .. host
             end
+            local ip, err, timed_out = query_one(skynet, skynet_dns, candidate, ipv6, remaining)
+            if ip then
+                return ip, nil
+            end
+            if timed_out then
+                return nil, "dns resolve timeout: " .. host
+            end
+            last_err = err
         end
     end
 

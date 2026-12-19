@@ -36,8 +36,8 @@
   - `helper.event_bus` 在 `emit` 时遍历快照并检查 `active` 标记，支持 `once()` 一次性订阅（回调执行前即退订防递归重入）以及派发中途安全 `off` / `off_target` / `clear`，所有回调经 `xpcall` 隔离并按 `target[method]` 动态查找。
 - **异步 DNS 与出站 HTTPS 避坑（[SB-005](../LESSONS.md#sb-005)）**：
   - 对域名发起出站 `socket.open` 前统一先用 `require("helper.dns").resolve(host, { timeout_ticks = ... })` 解析出纯 IP（`[::1]` 会自动剥离方括号），再传给 `socket.open(ip, port)`，避免在唯一网络线程触发同步 `getaddrinfo` 阻塞；TLS SNI/证书校验与 HTTP `Host` 头仍使用原始域名。
-  - `helper.dns` 按「合法 IP 直通 → 自有 `hosts` → 记住的成功名与地址族（上限 256 条，失效自动回退）→ `resolv.conf` 的 `search`/`domain`/`ndots` 两轮（先全查 IPv4，全失败再查 IPv6）」解析，并在首次懒加载 `skynet.dns` 时关闭其内置 `DEFAULT_HOSTS`。
-  - **已知边界**：`Dns.configure({ nameserver, port, resolv_conf, hosts })` 会清空本地缓存，但底层 `skynet.dns.server()` 不会关闭已打开的 UDP 连接，因此 `nameserver`/`port` 须在首次远端查询前配置；底层 `skynet.dns` 仅使用第一个 `nameserver` 且不支持 UDP 截断后的 TCP 重试。
+  - `helper.dns` 按「合法 IP 直通 → 自有 `hosts` → `resolv.conf` 的 `search`/`domain`/`ndots` 两轮（先全查 IPv4，全失败再查 IPv6）」解析，并在首次懒加载 `skynet.dns` 时关闭其内置 `DEFAULT_HOSTS`。
+  - **已知边界**：`Dns.configure({ resolv_conf, hosts })` 仅配置文件路径并清空本地文件缓存（测试需指定自定义上游 DNS 时，在首次查询前直接调用 `require("skynet.dns").server(host, port)`）；底层 `skynet.dns` 仅使用第一个 `nameserver` 且不支持 UDP 截断后的 TCP 重试。
   - Skynet 内置 `ltls.c` 客户端仍不校服务端 TLS 证书，业务项目须自行使用校验证书与主机名/IP 的 TLS 实现或走可信出口代理。
 - **Protobuf 只在主服务加载一次**：主服务调 `helper.protobuf.load(...)`，子服务调 `helper.protobuf.attach()` 接入共享只读 schema，避免每个服务 VM 重复解析 `.proto`。
 - **Skynet 内阻塞 I/O、进程派生与管道红线**：

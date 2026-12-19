@@ -36,16 +36,8 @@ describe("helper.dns", function()
     local function setup_dns(fake_resolve, extra_skynet)
         local now_ticks = 100
         local calls = {}
-        local server_calls = {}
-        local flush_calls = 0
         local fake_dns = {
             DEFAULT_HOSTS = "/etc/hosts",
-            server = function(addr, port)
-                server_calls[#server_calls + 1] = { addr = addr, port = port }
-            end,
-            flush = function()
-                flush_calls = flush_calls + 1
-            end,
             resolve = function(name, ipv6)
                 calls[#calls + 1] = { name = name, ipv6 = ipv6 == true }
                 return fake_resolve(name, ipv6 == true)
@@ -82,10 +74,6 @@ describe("helper.dns", function()
         })
         local spy = {
             calls = calls,
-            server_calls = server_calls,
-            get_flushes = function()
-                return flush_calls
-            end,
             fake_dns = fake_dns,
             set_now = function(v)
                 now_ticks = v
@@ -258,15 +246,18 @@ options timeout:2 ndots:5 attempts:2
         }, spy.calls)
     end)
 
-    it("IPv4/IPv6 两轮查询，记住成功名与类型，失效时回退并仅跳过失败组合", function()
+    it("IPv4 全部候选名失败后进入第二轮 IPv6 查询，configure 清空本地文件缓存", function()
         write_file(resolv_path, "search ns.local.\noptions ndots:2\n")
         local mode = "v6"
         local dns, scope, spy = setup_dns(function(name, ipv6)
             if mode == "v6" and ipv6 and name == "svc.ns.local" then
                 return "2001:db8::9"
             end
-            if mode == "v4_migrated" and not ipv6 and name == "svc.ns.local" then
+            if mode == "v4_added" and not ipv6 and name == "svc.ns.local" then
                 return "10.0.0.9"
+            end
+            if mode == "v4_added" and ipv6 and name == "svc.ns.local" then
+                return "2001:db8::9"
             end
             error("timeout or no answer")
         end)
@@ -274,7 +265,7 @@ options timeout:2 ndots:5 attempts:2
             scope:restore()
         end)
 
-        -- 第一轮 IPv4 全失败，第二轮 IPv6 命中 svc.ns.local 并记住 (svc.ns.local, true)。
+        -- 第一轮 IPv4 全失败，第二轮 IPv6 命中 svc.ns.local。
         assert.are.equal("2001:db8::9", dns.resolve("svc"))
         assert.same({
             { name = "svc.ns.local", ipv6 = false },
@@ -282,67 +273,20 @@ options timeout:2 ndots:5 attempts:2
             { name = "svc.ns.local", ipv6 = true },
         }, spy.calls)
 
-        -- 下次直接按记住的名称与 IPv6 类型命中，仅发 1 次查询。
-        spy.calls = {}
-        assert.are.equal("2001:db8::9", dns.resolve("svc"))
-        assert.same({
-            { name = "svc.ns.local", ipv6 = true },
-        }, spy.calls)
-
-        -- 服务从纯 IPv6 迁移到 IPv4（同名不同族）：缓存命中失败后删记录回退，只跳过 (svc.ns.local, true)，成功查到 IPv4。
-        mode = "v4_migrated"
-        spy.calls = {}
-        assert.are.equal("10.0.0.9", dns.resolve("svc"))
-        assert.same({
-            { name = "svc.ns.local", ipv6 = true },
-            { name = "svc.ns.local", ipv6 = false },
-        }, spy.calls)
-
-        -- 更新后的记住记录生效。
+        -- 后续新增 IPv4 记录后与系统解析一致，立刻优先返回 IPv4。
+        mode = "v4_added"
         spy.calls = {}
         assert.are.equal("10.0.0.9", dns.resolve("svc"))
         assert.same({
             { name = "svc.ns.local", ipv6 = false },
         }, spy.calls)
-    end)
 
-    it("记住的名字达到 256 条上限时清空缓存，configure 同样清空缓存并透传 nameserver", function()
-        write_file(resolv_path, "search s.local\noptions ndots:2\n")
-        local dns, scope, spy = setup_dns(function(name, ipv6)
-            if not ipv6 and name:match("^h%d+$") then
-                return "10.1.0.1"
-            end
-            error("timeout or no answer")
-        end)
-        finally(function()
-            scope:restore()
-        end)
-
-        for i = 1, 256 do
-            assert.are.equal("10.1.0.1", dns.resolve("h" .. tostring(i)))
-        end
-        -- 第 1 个仍在缓存内：直接查本名（1 次查询）。
+        -- 修改 hosts 并调用 configure 后，新的 hosts 内容立即生效。
+        write_file(hosts_path, "127.0.0.42 svc\n")
+        dns.configure({ resolv_conf = resolv_path, hosts = hosts_path })
         spy.calls = {}
-        assert.are.equal("10.1.0.1", dns.resolve("h1"))
-        assert.are.equal(1, #spy.calls)
-        assert.are.equal("h1", spy.calls[1].name)
-
-        -- 写入第 257 个触发清空；h1 再次解析会重新走完整 search 候选序列。
-        assert.are.equal("10.1.0.1", dns.resolve("h257"))
-        spy.calls = {}
-        assert.are.equal("10.1.0.1", dns.resolve("h1"))
-        assert.same({
-            { name = "h1.s.local", ipv6 = false },
-            { name = "h1",         ipv6 = false },
-        }, spy.calls)
-
-        -- configure 清空缓存、调用 flush 并设置 nameserver/port。
-        dns.configure({ nameserver = "127.0.0.1", port = 15353, resolv_conf = resolv_path, hosts = hosts_path })
-        assert.are.equal(1, spy.get_flushes())
-        assert.same({ { addr = "127.0.0.1", port = 15353 } }, spy.server_calls)
-        spy.calls = {}
-        assert.are.equal("10.1.0.1", dns.resolve("h1"))
-        assert.are.equal(2, #spy.calls)
+        assert.are.equal("127.0.0.42", dns.resolve("svc"))
+        assert.are.equal(0, #spy.calls)
     end)
 
     it("兼容 skynet.dns 的抛异常与返回 nil, err 两种失败形式，并在 err 中携带域名", function()
