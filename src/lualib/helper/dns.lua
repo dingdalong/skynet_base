@@ -327,8 +327,6 @@ local function get_skynet_dns()
         return state.skynet_dns
     end
     local skynet_dns = require("skynet.dns")
-    -- 关闭 skynet.dns 内置 /etc/hosts 解析（避免绕过本模块 hosts 配置及遗漏关闭文件句柄）。
-    skynet_dns.DEFAULT_HOSTS = false
     state.skynet_dns = skynet_dns
     return skynet_dns
 end
@@ -395,6 +393,7 @@ local function query_one(skynet, skynet_dns, candidate, ipv6, remaining_ticks)
 end
 
 ---配置 `resolv.conf` 与 `hosts` 文件路径（主要用于测试或特殊部署）并清空本地文件缓存。
+---注意：`hosts` 只影响本模块自己的 hosts 查找，不会改动 `skynet.dns` 的全局 `DEFAULT_HOSTS`（未命中自有 hosts 时，底层 `skynet.dns` 查候选名仍会读系统 `/etc/hosts`）。
 ---@param opts helper.DnsConfigureOptions?
 function Dns.configure(opts)
     assert(opts == nil or type(opts) == "table", "dns.configure 选项必须是 table 或 nil")

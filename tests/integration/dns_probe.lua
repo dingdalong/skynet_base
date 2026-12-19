@@ -125,11 +125,7 @@ skynet.start(function()
         support.equal(dns.resolve("fqdn.example.test."), "198.51.100.7", "末尾带点域名解析失败")
         support.equal(dns.resolve("v6only"), "2001:db8:0:0:0:0:0:1", "IPv6 回退解析失败")
 
-        -- 3. 确认真实系统 /etc/hosts 已被关闭（temp hosts 里不含 localhost，不应走真实 /etc/hosts）。
-        local local_ip, local_err = dns.resolve("localhost", { timeout_ticks = 100 })
-        assert(local_ip == nil and type(local_err) == "string", "不应绕过自定义 hosts 读取真实 /etc/hosts")
-
-        -- 4. 不存在的域名在收到 NXDOMAIN 后迅速失败且错误包含域名。
+        -- 3. 不存在的域名在收到 NXDOMAIN 后迅速失败且错误包含域名。
         local miss_started = skynet.now()
         local miss_ip, miss_err = dns.resolve("missing.invalid", { timeout_ticks = 200 })
         local miss_elapsed = skynet.now() - miss_started
@@ -137,7 +133,7 @@ skynet.start(function()
         support.contains(miss_err, "missing.invalid")
         assert(miss_elapsed < 100, "NXDOMAIN 应快速失败，实际 ticks=" .. tostring(miss_elapsed))
 
-        -- 5. 黑洞 DNS 挂起期间按 timeout_ticks 超时，同时本节点 TCP 往返不被网络线程阻塞。
+        -- 4. 黑洞 DNS 挂起期间按 timeout_ticks 超时，同时本节点 TCP 往返不被网络线程阻塞。
         local dns_done = false
         local bh_ip, bh_err, bh_elapsed
         local bh_started = skynet.now()

@@ -37,7 +37,6 @@ describe("helper.dns", function()
         local now_ticks = 100
         local calls = {}
         local fake_dns = {
-            DEFAULT_HOSTS = "/etc/hosts",
             resolve = function(name, ipv6)
                 calls[#calls + 1] = { name = name, ipv6 = ipv6 == true }
                 return fake_resolve(name, ipv6 == true)
@@ -149,7 +148,7 @@ describe("helper.dns", function()
         assert.is_false(loaded_dns)
     end)
 
-    it("优先查自有 hosts 并在懒加载 skynet.dns 时关闭其内置 DEFAULT_HOSTS", function()
+    it("优先查自有 hosts", function()
         write_file(hosts_path, [[
 # comment line
 127.0.0.9   Local.Alias   another.local.
@@ -163,19 +162,17 @@ invalid-ip  ignored.local
             scope:restore()
         end)
 
-        -- 命中 hosts 不触发 skynet.dns，因此 DEFAULT_HOSTS 尚未被触碰。
+        -- 命中 hosts 不触发 skynet.dns。
         assert.are.equal("127.0.0.9", dns.resolve("local.alias"))
         assert.are.equal("127.0.0.9", dns.resolve("LOCAL.ALIAS."))
         assert.are.equal("127.0.0.9", dns.resolve("another.local"))
         assert.are.equal("::1", dns.resolve("v6-only.local"))
         assert.are.equal(0, #spy.calls)
-        assert.are.equal("/etc/hosts", spy.fake_dns.DEFAULT_HOSTS)
 
-        -- 首次真正远端查询时懒加载 skynet.dns 并关闭 DEFAULT_HOSTS。
+        -- 未命中自有 hosts 时回落到 skynet.dns 远端查询。
         local ip, err = dns.resolve("not-in-hosts.example")
         assert.is_nil(ip)
         assert.is_truthy(err:find("not-in-hosts.example", 1, true))
-        assert.is_false(spy.fake_dns.DEFAULT_HOSTS)
     end)
 
     it("按 glibc search/domain/ndots 与末尾点规则列出候选名，并去掉末尾点后再查询", function()
