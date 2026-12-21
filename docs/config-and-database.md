@@ -45,7 +45,7 @@
 业务服务统一用 `rpc.call(".database", cmd, collection, ...)`（关键持久化用 `rpc.call_no_timeout`）调用基类命令：
 
 - 查询：`find(collection, filter, opts_or_projection?)`（支持投影表或 `{ projection, sort, skip, limit }` 选项，其中 `sort` 仅接受空表、单键 map 或有序键数组，拒绝无序多键 map）、`find_one(collection, filter, projection?)`、`find_page(collection, filter, after?)`（按 `_id` 游标分页，单页上限 64 条或 1 MiB，避免超大 RPC 帧）。
-- 写入与原子操作：`insert`、`replace_one`、`store_fields(collection, key, fields, opts?)`（默认 `upsert = true`，返回匹配/影响条数）、`update_fields(collection, filter, fields, opts?)`（默认 `upsert = false`，返回 `matched, modified`，适用于条件/CAS 更新）、`delete_one(collection, filter)`（校验非空 `filter` 且 `limit = 1`）、`find_and_modify(collection, opts)`（白名单校验 `query`/`sort`/`remove`/`update`/`new`/`fields`/`upsert`，`sort` 同样拒绝无序多键 map，并将 `bson.null` 归一化为 `nil`）；全部写入均内置 `writeConcern: { w = "majority", j = true, wtimeout = 10000 }`。
+- 写入与原子操作：`insert`、`replace_one`、`store_fields(collection, key, fields, opts?)`（默认 `upsert = true`，返回匹配/影响条数）、`update_fields(collection, filter, fields, opts?)`（默认 `upsert = false`，返回 `matched, modified`，适用于条件/CAS 更新）、`delete_one(collection, filter)`（校验非空 `filter` 且 `limit = 1`）、`delete_many(collection, filter)`（校验非空 `filter` 且 `limit = 0`，返回删除条数）、`find_and_modify(collection, opts)`（白名单校验 `query`/`sort`/`remove`/`update`/`new`/`fields`/`upsert`，`sort` 同样拒绝无序多键 map，并将 `bson.null` 归一化为 `nil`）；全部写入均内置 `writeConcern: { w = "majority", j = true, wtimeout = 10000 }`。
 
 ### 何时继承 `database.base`
 
@@ -57,6 +57,7 @@
 
 ### 避坑边界
 
+- `Database:init()` 仅对 `mongo.client` 建连阶段包裹总时长 10 秒窗口的指数退避重试（200ms 起步、上限 1s，每次失败均记录已等待耗时 `elapsed_ms`，窗口耗尽后抛出最后一次错误），用于吸收 K8s NetworkPolicy 按 Pod IP 同步的启动空窗（见 [SB-006](../LESSONS.md#sb-006)）；剩余时长仅在两次尝试之间检查，单次 `mongo.client` 底层 `socketchannel` 本身无建连超时，`ensure_collection` 等后续步骤不包重试。
 - 不要在日志里打印 MongoDB 原始报错详情（可能包含文档明文），基类只记录错误码。
 - 写库超时（`base_error.timeout`）不代表未落盘：需要幂等设计或脏标记回读对账，切勿盲目假定失败。
 

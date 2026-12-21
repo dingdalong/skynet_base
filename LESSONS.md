@@ -1,6 +1,6 @@
 # Skynet Base 通用运行经验
 
-下一编号：SB-006
+下一编号：SB-007
 
 本文件仅记录纯 Skynet / Lua 运行时、Cluster 通信与通用 K8s 网络层面的隐蔽踩坑；业务层经验留在各上层业务仓库中。
 
@@ -43,3 +43,11 @@ Verified · Seen: 1× (2026-12-09)
 Skynet 内置 `ltls.c` 客户端默认未校验服务端 TLS 证书（存在中间人风险），且 `socket_server.c` 对域名建连会在唯一的网络线程中执行同步 `getaddrinfo` 阻塞 DNS 解析，慢 DNS 会直接卡住整节点网络吞吐。对域名发起 `socket.open` 前须统一经 `helper.dns.resolve` 异步解析为纯 IP（兼顾 `hosts`、`search`/`ndots`、末尾点剥离与有界超时），TLS 证书与主机名校验仍由业务项目自行负责（保留原域名作 SNI 与证书比对）或交由可信出口代理。 [dns.lua](src/lualib/helper/dns.lua)、[helpers-native-and-testing.md](docs/helpers-native-and-testing.md)
 
 Verified · Seen: 1× (2026-12-12)
+
+<a id="sb-006"></a>
+
+### SB-006 K8s 新 Pod 启动撞上 NetworkPolicy 按 Pod IP 同步空窗，须对 `Database:init` 建连做有界重试
+
+在启用了 `kube-router` NetworkPolicy 的 K8s 集群中，放行规则按 Pod IP 下发，无论策略本身是否早已存在，每个新建或重建的 Pod 获得新 IP 后都存在数百毫秒规则同步空窗；Skynet 节点启动极快，首个对外连接（`database.base` 的 `mongo.client`）直接建连会收到 `Connection refused` 并令容器重启一次（`RESTARTS: 1`）。`Database:init` 须仅对 `mongo.client` 包裹 10 秒总窗口的指数退避重试（仅在两次尝试之间检查剩余时长，记录每次失败与已等待耗时），`ensure_collection` 等后续步骤不包重试，并用单测及不改策略直接删除重建 Pod 验证 `RESTARTS: 0`。 [base.lua](src/service/database/base.lua)、[database_base_spec.lua](tests/unit/database_base_spec.lua)、[config-and-database.md](docs/config-and-database.md)
+
+Verified · Seen: 1× (2026-12-21)

@@ -1,9 +1,13 @@
+local skynet = require("skynet")
 local class = require("class")
 local mongo = require("skynet.db.mongo")
 local bson = require("bson")
 local log = require("log")
 
 local WRITE_CONCERN = { w = "majority", j = true, wtimeout = 10000 }
+local CONNECT_RETRY_WINDOW_TICKS = 1000
+local CONNECT_RETRY_INITIAL_DELAY_TICKS = 20
+local CONNECT_RETRY_MAX_DELAY_TICKS = 100
 
 local FIND_OPTION_KEYS = {
     projection = "table",
@@ -93,6 +97,7 @@ Database.commands = {
     store_fields = true,
     update_fields = true,
     delete_one = true,
+    delete_many = true,
     find_and_modify = true,
 }
 
@@ -289,10 +294,73 @@ function Database:ensure_indexes(collection, indexes)
     return reply
 end
 
+---@param database table
+---@return table
+local function connect_with_retry(database)
+    local started_ticks = skynet.now()
+    local deadline_ticks = started_ticks + CONNECT_RETRY_WINDOW_TICKS
+    local delay_ticks = CONNECT_RETRY_INITIAL_DELAY_TICKS
+    local attempt = 0
+    while true do
+        attempt = attempt + 1
+        local ok, client_or_err = pcall(mongo.client, database)
+        if ok then
+            if attempt > 1 then
+                local elapsed_ms = math.max(0, (skynet.now() - started_ticks) * 10)
+                log.info(
+                    "database",
+                    "init",
+                    "连接重试成功 host=%s port=%s database=%s attempts=%d elapsed_ms=%d",
+                    tostring(database.host),
+                    tostring(database.port),
+                    tostring(database.name),
+                    attempt,
+                    elapsed_ms
+                )
+            end
+            return client_or_err
+        end
+
+        local now_ticks = skynet.now()
+        local elapsed_ms = math.max(0, (now_ticks - started_ticks) * 10)
+        local remaining_ticks = deadline_ticks - now_ticks
+        if remaining_ticks <= 0 then
+            log.warn(
+                "database",
+                "init",
+                "连接失败且重试窗口已耗尽 host=%s port=%s database=%s attempts=%d elapsed_ms=%d err=%s",
+                tostring(database.host),
+                tostring(database.port),
+                tostring(database.name),
+                attempt,
+                elapsed_ms,
+                tostring(client_or_err)
+            )
+            error(client_or_err, 0)
+        end
+
+        local wait_ticks = math.min(delay_ticks, remaining_ticks)
+        log.warn(
+            "database",
+            "init",
+            "连接失败将重试 host=%s port=%s database=%s attempt=%d elapsed_ms=%d next_wait_ms=%d err=%s",
+            tostring(database.host),
+            tostring(database.port),
+            tostring(database.name),
+            attempt,
+            elapsed_ms,
+            wait_ticks * 10,
+            tostring(client_or_err)
+        )
+        skynet.sleep(wait_ticks)
+        delay_ticks = math.min(delay_ticks * 2, CONNECT_RETRY_MAX_DELAY_TICKS)
+    end
+end
+
 function Database:init()
     local database = require("etc.cfg").database
     assert(database.password and database.password ~= "", "数据库密码未配置")
-    self.client = mongo.client(database)
+    self.client = connect_with_retry(database)
     self.db = self.client:getDB(database.name)
     if self.initial_collection then
         self:ensure_collection(self.db, self.initial_collection)
@@ -516,6 +584,18 @@ function Database:delete_one(_, collection, filter)
     assert(type(collection) == "string" and collection ~= "", "集合名必须是非空字符串")
     assert(type(filter) == "table" and next(filter) ~= nil, "delete_one 过滤条件必须是非空 table")
     local count = self:write("delete", collection, "deletes", { q = filter, limit = 1 })
+    return count
+end
+
+---按非空过滤条件批量删除匹配文档。
+---@param _ base.CommandContext
+---@param collection string
+---@param filter table
+---@return integer
+function Database:delete_many(_, collection, filter)
+    assert(type(collection) == "string" and collection ~= "", "集合名必须是非空字符串")
+    assert(type(filter) == "table" and next(filter) ~= nil, "delete_many 过滤条件必须是非空 table")
+    local count = self:write("delete", collection, "deletes", { q = filter, limit = 0 })
     return count
 end
 

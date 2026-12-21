@@ -43,7 +43,11 @@ describe("database.base", function()
                     }
                 end,
             },
-            skynet = { error = function() end },
+            skynet = {
+                error = function() end,
+                now = function() return 0 end,
+                sleep = function() end,
+            },
         })
 
         Database = require("database.base")
@@ -122,6 +126,7 @@ describe("database.base", function()
             "store_fields",
             "update_fields",
             "delete_one",
+            "delete_many",
             "find_and_modify",
         }) do
             assert.is_true(Database.commands[cmd])
@@ -277,6 +282,177 @@ describe("database.base", function()
             assert.has_error(function() db_service:delete_one({}, "sessions", {}) end)
             assert.has_error(function() db_service:delete_one({}, "sessions", nil) end)
             assert.has_error(function() db_service:delete_one({}, "", { _id = 1 }) end)
+        end)
+    end)
+
+    describe("delete_many", function()
+        it("校验非空 filter 并按 limit=0 写入批量删除命令，且透传底层写失败", function()
+            next_reply = { ok = 1, n = 5 }
+            local count = db_service:delete_many({}, "history", { user_id = "u1" })
+            assert.are.equal(5, count)
+            assert.are.equal(1, #run_calls)
+            local call = run_calls[1]
+            assert.are.equal("delete", call[1])
+            assert.are.equal("history", call[2])
+            assert.are.equal("deletes", call[3])
+            assert.same({ q = { user_id = "u1" }, limit = 0 }, call[4][1].__bson_encoded)
+            assert.are.equal("writeConcern", call[5])
+            assert.same({ w = "majority", j = true, wtimeout = 10000 }, call[6])
+
+            assert.has_error(function() db_service:delete_many({}, "history", {}) end)
+            assert.has_error(function() db_service:delete_many({}, "history", nil) end)
+            assert.has_error(function() db_service:delete_many({}, "", { user_id = "u1" }) end)
+
+            next_reply = { ok = 0, code = 91, errmsg = "ShutdownInProgress secret_payload" }
+            local ok, err = pcall(db_service.delete_many, db_service, {}, "history", { user_id = "u1" })
+            assert.is_false(ok)
+            assert.matches("code=91", tostring(err))
+            assert.is_nil(tostring(err):find("secret_payload", 1, true))
+        end)
+    end)
+
+    describe("init 启动重试", function()
+        local function with_init_scope(opts, fn)
+            local now_ticks = opts.start_ticks or 100
+            local sleeps = {}
+            local logs = {}
+            local connect_calls = 0
+            local init_scope = Scope.new({
+                ["database.base"] = false,
+                ["log"] = false,
+                ["etc.cfg"] = {
+                    database = opts.database or {
+                        host = "mongodb.default.svc",
+                        port = 27017,
+                        name = "demo_db",
+                        password = "secret",
+                    },
+                },
+                ["skynet.db.mongo"] = {
+                    client = function(cfg)
+                        connect_calls = connect_calls + 1
+                        return opts.on_client(connect_calls, cfg)
+                    end,
+                },
+                skynet = {
+                    error = function(msg)
+                        logs[#logs + 1] = tostring(msg)
+                    end,
+                    now = function()
+                        return now_ticks
+                    end,
+                    sleep = function(ticks)
+                        sleeps[#sleeps + 1] = ticks
+                        now_ticks = now_ticks + ticks
+                    end,
+                },
+            })
+            local ok_run, err_run = pcall(function()
+                local DbClass = require("database.base")
+                fn(DbClass, {
+                    sleeps = sleeps,
+                    logs = logs,
+                    get_connect_calls = function() return connect_calls end,
+                })
+            end)
+            init_scope:restore()
+            assert.is_true(ok_run, tostring(err_run))
+        end
+
+        it("前两次 mongo.client 抛错第三次成功时一次启动成功并记录已等待耗时，且不重试 ensure_collection", function()
+            local fake_db = {
+                runCommand = function()
+                    return { ok = 1 }
+                end,
+            }
+            with_init_scope({
+                on_client = function(attempt)
+                    if attempt <= 2 then
+                        error("[Error: socket]", 0)
+                    end
+                    return {
+                        getDB = function() return fake_db end,
+                        disconnect = function() end,
+                    }
+                end,
+            }, function(DbClass, env)
+                local inst = DbClass:new()
+                inst.initial_collection = "records"
+                inst:init()
+
+                assert.are.equal(3, env.get_connect_calls())
+                assert.same({ 20, 40 }, env.sleeps)
+                assert.are.equal(fake_db, inst.db)
+
+                local joined = table.concat(env.logs, "\n")
+                assert.matches("attempt=1 elapsed_ms=0 next_wait_ms=200", joined)
+                assert.matches("attempt=2 elapsed_ms=200 next_wait_ms=400", joined)
+                assert.matches("attempts=3 elapsed_ms=600", joined)
+            end)
+
+            -- ensure_collection 失败绝不触发 mongo.client 重试
+            with_init_scope({
+                on_client = function()
+                    return {
+                        getDB = function()
+                            return {
+                                runCommand = function()
+                                    return { ok = 0, code = 13 }
+                                end,
+                            }
+                        end,
+                        disconnect = function() end,
+                    }
+                end,
+            }, function(DbClass, env)
+                local inst = DbClass:new()
+                inst.initial_collection = "records"
+                assert.error_matches(function()
+                    inst:init()
+                end, "无法创建数据库集合 records")
+                assert.are.equal(1, env.get_connect_calls())
+                assert.same({}, env.sleeps)
+            end)
+        end)
+
+        it("持续失败超过 10 秒窗口后抛出最后一次错误并记录耗时", function()
+            with_init_scope({
+                on_client = function(attempt)
+                    error("connect failed #" .. tostring(attempt), 0)
+                end,
+            }, function(DbClass, env)
+                local inst = DbClass:new()
+                local ok, err = pcall(inst.init, inst)
+                assert.is_false(ok)
+                assert.matches("connect failed #13", tostring(err))
+                assert.are.equal(13, env.get_connect_calls())
+                assert.same({ 20, 40, 80, 100, 100, 100, 100, 100, 100, 100, 100, 60 }, env.sleeps)
+
+                local joined = table.concat(env.logs, "\n")
+                assert.matches("重试窗口已耗尽", joined)
+                assert.matches("attempts=13 elapsed_ms=10000", joined)
+            end)
+        end)
+
+        it("密码缺失时立即 assert 不触发任何重试", function()
+            with_init_scope({
+                database = {
+                    host = "mongodb.default.svc",
+                    port = 27017,
+                    name = "demo_db",
+                    password = "",
+                },
+                on_client = function()
+                    error("should not be called", 0)
+                end,
+            }, function(DbClass, env)
+                local inst = DbClass:new()
+                assert.error_matches(function()
+                    inst:init()
+                end, "数据库密码未配置")
+                assert.are.equal(0, env.get_connect_calls())
+                assert.same({}, env.sleeps)
+            end)
         end)
     end)
 
@@ -540,6 +716,8 @@ describe("database.base", function()
                 ["database.base"] = false,
                 skynet = {
                     error = function() end,
+                    now = function() return 0 end,
+                    sleep = function() end,
                     wait = function(co)
                         waiting[co] = true
                         coroutine.yield()
