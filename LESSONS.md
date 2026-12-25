@@ -1,6 +1,6 @@
 # Skynet Base 通用运行经验
 
-下一编号：SB-007
+下一编号：SB-008
 
 本文件仅记录纯 Skynet / Lua 运行时、Cluster 通信与通用 K8s 网络层面的隐蔽踩坑；业务层经验留在各上层业务仓库中。
 
@@ -51,3 +51,11 @@ Verified · Seen: 1× (2026-12-12)
 在启用了 `kube-router` NetworkPolicy 的 K8s 集群中，放行规则按 Pod IP 下发，无论策略本身是否早已存在，每个新建或重建的 Pod 获得新 IP 后都存在数百毫秒规则同步空窗；Skynet 节点启动极快，首个对外连接（`database.base` 的 `mongo.client`）直接建连会收到 `Connection refused` 并令容器重启一次（`RESTARTS: 1`）。`Database:init` 须仅对 `mongo.client` 包裹 10 秒总窗口的指数退避重试（仅在两次尝试之间检查剩余时长，记录每次失败与已等待耗时），`ensure_collection` 等后续步骤不包重试，并用单测及不改策略直接删除重建 Pod 验证 `RESTARTS: 0`。 [base.lua](src/service/database/base.lua)、[database_base_spec.lua](tests/unit/database_base_spec.lua)、[config-and-database.md](docs/config-and-database.md)
 
 Verified · Seen: 1× (2026-12-21)
+
+<a id="sb-007"></a>
+
+### SB-007 Skynet `mongo` 驱动在副本集切主后不主动重连，须在 `database.base` 遇非主错误码重置底层通道
+
+Skynet `skynet.db.mongo` 仅在 `socketchannel` 建连认证回调 `mongo_auth` 中执行一次 `ismaster` 寻主并刷新备份主机列表；MongoDB 副本集发生计划内切主（如 `rs.stepDown()`）时旧主降级为从库但 TCP 长连接不一定断开，后续所有读写会持续打向旧主返回 `10107 (NotWritablePrimary)` 等错误码而永不重连恢复。`database.base` 在初始化阶段对当前库实例包裹 `db.runCommand`（统一覆盖基类与子类全部读写及游标命令），一旦响应顶层 `code`、`writeConcernError.code` 或 `writeErrors[].code` 命中 MongoDB SDAM 非主/切主/停机错误码（`91/189/10058/10107/11600/11602/13435/13436`），在核对底层 `channel.__sock` 未被并发请求替换为新连接后调用 `channel:changehost(host, port)` 仅关闭当前 fd（绝不调用会永久置 `__closed` 的 `disconnect`/`close`），使下一次请求自动重连并经 `ismaster` 切往新主库。 [base.lua](src/service/database/base.lua)、[database_base_spec.lua](tests/unit/database_base_spec.lua)、[config-and-database.md](docs/config-and-database.md)
+
+Verified · Seen: 1× (2026-12-25)

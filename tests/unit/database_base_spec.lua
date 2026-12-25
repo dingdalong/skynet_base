@@ -815,20 +815,25 @@ describe("database.base", function()
                             local items = { { _id = 10 }, { _id = 11 } }
                             local cursor = {}
                             function cursor:sort() return self end
+
                             function cursor:limit() return self end
+
                             function cursor:hasNext()
                                 if throw_on_next and idx == 1 then
                                     error("page boom", 0)
                                 end
                                 return idx < #items
                             end
+
                             function cursor:next()
                                 idx = idx + 1
                                 return items[idx]
                             end
+
                             function cursor:close()
                                 closed_page = closed_page + 1
                             end
+
                             return cursor
                         end,
                     }
@@ -867,6 +872,150 @@ describe("database.base", function()
             -- 3. 字段名与选项名冲突时使用 { projection = { limit = 1 } } 无歧义透传投影
             db_service:find({}, "quotas", { uid = "u1" }, { projection = { limit = 1 } })
             assert.same({ limit = 1 }, find_calls[#find_calls].projection)
+        end)
+    end)
+
+    describe("副本集切主自动重置连接（SB-007）", function()
+        it("拦截全部非主错误码（命令/写关注/写错误及子类直调）并调用 changehost，忽略普通错误且不误关已重建的新主连接", function()
+            local sock_1 = { 101 }
+            local sock_2 = { 202 }
+            local changehost_calls = {}
+            local fake_channel = {
+                __sock = sock_1,
+                changehost = function(self, host, port)
+                    changehost_calls[#changehost_calls + 1] = { host = host, port = port, sock = self.__sock }
+                    self.__sock = false
+                end,
+            }
+            local queued_reply = { ok = 1, n = 1 }
+            local on_run_command = nil
+            local fake_db = {
+                runCommand = function(_, ...)
+                    if on_run_command then
+                        return on_run_command(...)
+                    end
+                    return queued_reply
+                end,
+            }
+            local fake_client = {
+                host = "mongo1",
+                port = 27017,
+                __sock = fake_channel,
+                getDB = function()
+                    return fake_db
+                end,
+                disconnect = function()
+                    fake_channel.__sock = false
+                end,
+            }
+
+            local failover_scope = Scope.new({
+                ["database.base"] = false,
+                ["log"] = false,
+                ["etc.cfg"] = {
+                    database = { host = "mongo1", port = 27017, name = "test_db", password = "secret" },
+                    runtime = {},
+                },
+                ["skynet.db.mongo"] = {
+                    client = function()
+                        return fake_client
+                    end,
+                },
+                skynet = {
+                    now = function() return 0 end,
+                    sleep = function() end,
+                    error = function() end,
+                },
+            })
+            local ok_run, err_run = pcall(function()
+                local DbClass = require("database.base")
+                local inst = DbClass:new()
+                inst:init()
+
+                -- 1. 全部 8 个 SDAM 非主/切主/停机错误码均触发 changehost 重置
+                for _, code in ipairs({ 91, 189, 10058, 10107, 11600, 11602, 13435, 13436 }) do
+                    fake_channel.__sock = { code }
+                    queued_reply = { ok = 0, code = code, errmsg = "not primary" }
+                    local before = #changehost_calls
+                    inst.db:runCommand("update", "players")
+                    assert.are.equal(before + 1, #changehost_calls)
+                    assert.is_false(fake_channel.__sock)
+                    assert.are.equal("mongo1", changehost_calls[#changehost_calls].host)
+                    assert.are.equal(27017, changehost_calls[#changehost_calls].port)
+                end
+
+                -- 2. writeConcernError 与 writeErrors 中的非主错误码同样触发重置
+                fake_channel.__sock = { 301 }
+                queued_reply = { ok = 1, n = 0, writeConcernError = { code = 11602, errmsg = "step down" } }
+                local before_wc = #changehost_calls
+                inst.db:runCommand("update", "players")
+                assert.are.equal(before_wc + 1, #changehost_calls)
+                assert.is_false(fake_channel.__sock)
+
+                fake_channel.__sock = { 302 }
+                queued_reply = { ok = 1, n = 0, writeErrors = { { code = 10107, errmsg = "not master" } } }
+                local before_we = #changehost_calls
+                inst.db:runCommand("insert", "players")
+                assert.are.equal(before_we + 1, #changehost_calls)
+                assert.is_false(fake_channel.__sock)
+
+                -- 3. 正常响应与非切主业务错误（如 E11000 / 2）绝不重置连接
+                fake_channel.__sock = sock_1
+                local before_keep = #changehost_calls
+                queued_reply = { ok = 1, n = 1 }
+                inst.db:runCommand("find", "players")
+                queued_reply = { ok = 0, code = 11000, errmsg = "duplicate key" }
+                inst.db:runCommand("insert", "players")
+                queued_reply = { ok = 0, code = 2, errmsg = "bad value" }
+                inst.db:runCommand("update", "players")
+                assert.are.equal(before_keep, #changehost_calls)
+                assert.are.equal(sock_1, fake_channel.__sock)
+
+                -- 4. 并发在途保护：coA 与 coB 同在 sock_1 发出请求；coA 先收到 10107 重置 sock_1，
+                --    随后已重连到新主 sock_2；coB 迟到收到旧连接 10107 绝不误关 sock_2
+                fake_channel.__sock = sock_1
+                local before_conc = #changehost_calls
+                on_run_command = function()
+                    coroutine.yield("waiting_reply")
+                    return { ok = 0, code = 10107, errmsg = "not master" }
+                end
+                local co_a = coroutine.create(function()
+                    return inst.db:runCommand("findAndModify", "counters")
+                end)
+                local co_b = coroutine.create(function()
+                    return inst.db:runCommand("findAndModify", "counters")
+                end)
+                assert.is_true(coroutine.resume(co_a))
+                assert.is_true(coroutine.resume(co_b))
+
+                -- coA 先恢复：重置 sock_1
+                assert.is_true(coroutine.resume(co_a))
+                assert.are.equal(before_conc + 1, #changehost_calls)
+                assert.is_false(fake_channel.__sock)
+
+                -- 模拟下一次请求已完成重连至新主 sock_2
+                fake_channel.__sock = sock_2
+                fake_client.host = "mongo2"
+
+                -- coB 随后携带旧连接 10107 恢复：绝不误关 sock_2
+                assert.is_true(coroutine.resume(co_b))
+                assert.are.equal(before_conc + 1, #changehost_calls)
+                assert.are.equal(sock_2, fake_channel.__sock)
+
+                -- 5. 调用前连接处于断开态（sock_before == false），调用内新建连接立刻收到 10107 时仍须重置
+                fake_channel.__sock = false
+                local sock_3 = { 303 }
+                on_run_command = function()
+                    fake_channel.__sock = sock_3
+                    return { ok = 0, code = 10107, errmsg = "not master" }
+                end
+                inst.db:runCommand("hello")
+                assert.are.equal(before_conc + 2, #changehost_calls)
+                assert.is_false(fake_channel.__sock)
+                on_run_command = nil
+            end)
+            failover_scope:restore()
+            assert.is_true(ok_run, tostring(err_run))
         end)
     end)
 end)

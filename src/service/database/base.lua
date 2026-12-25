@@ -9,6 +9,19 @@ local CONNECT_RETRY_WINDOW_TICKS = 1000
 local CONNECT_RETRY_INITIAL_DELAY_TICKS = 20
 local CONNECT_RETRY_MAX_DELAY_TICKS = 100
 
+---MongoDB SDAM 非主节点 / 切主 / 停机错误码：命中后立即关闭当前底层 socket（保留副本集备份列表），
+---使下一次请求触发 `socketchannel` 重连与 `mongo_auth` 的 `ismaster` 寻主（SB-007）。
+local NOT_PRIMARY_CODES = {
+    [91] = true,    -- ShutdownInProgress
+    [189] = true,   -- PrimarySteppedDown
+    [10058] = true, -- LegacyNotPrimary
+    [10107] = true, -- NotWritablePrimary / NotMaster
+    [11600] = true, -- InterruptedAtShutdown
+    [11602] = true, -- InterruptedDueToReplStateChange
+    [13435] = true, -- NotPrimaryNoSecondaryOk
+    [13436] = true, -- NotPrimaryOrSecondary
+}
+
 local FIND_OPTION_KEYS = {
     projection = "table",
     sort = "table",
@@ -357,11 +370,86 @@ local function connect_with_retry(database)
     end
 end
 
+---@param reply any
+---@return integer?
+local function extract_not_primary_code(reply)
+    if type(reply) ~= "table" then
+        return nil
+    end
+    if reply.ok ~= 1 and NOT_PRIMARY_CODES[reply.code] then
+        return reply.code
+    end
+    local wc_err = reply.writeConcernError
+    if type(wc_err) == "table" and NOT_PRIMARY_CODES[wc_err.code] then
+        return wc_err.code
+    end
+    local write_errors = reply.writeErrors
+    if type(write_errors) == "table" then
+        for i = 1, #write_errors do
+            local we = write_errors[i]
+            if type(we) == "table" and NOT_PRIMARY_CODES[we.code] then
+                return we.code
+            end
+        end
+    end
+    return nil
+end
+
+---若响应携带副本集切主/非主节点错误码，且底层通道仍指向本次请求时的同一 socket，
+---通过 `socketchannel:changehost` 仅关闭当前 fd（不置 `__closed`，保留副本集 `backup` 名单），
+---触发下次请求重连并经 `ismaster` 自动切到新主节点。
+---@param reply any
+---@param sock_before any
+---@return boolean reset
+function Database:_reset_if_not_primary(reply, sock_before)
+    local code = extract_not_primary_code(reply)
+    if code == nil then
+        return false
+    end
+    local client = self.client
+    local channel = type(client) == "table" and client.__sock or nil
+    if type(channel) ~= "table" or type(channel.changehost) ~= "function" then
+        return false
+    end
+    -- 若旧连接已被前序并发请求重置并建立新连接（channel.__sock ~= sock_before），绝不误关新主连接。
+    if not channel.__sock or (sock_before and channel.__sock ~= sock_before) then
+        return false
+    end
+    log.warn(
+        "database",
+        "not_primary",
+        "检测到 MongoDB 非主节点响应，重置连接触发重新寻主 host=%s port=%s code=%d",
+        tostring(client.host),
+        tostring(client.port),
+        code
+    )
+    pcall(channel.changehost, channel, client.host, client.port)
+    return true
+end
+
+---在业务库实例上包裹 `runCommand`，统一覆盖基类与子类的全部读写命令（含游标 `find`/`findOne`）。
+function Database:_install_primary_failover_guard()
+    if type(self.db) ~= "table" or type(self.db.runCommand) ~= "function" then
+        return
+    end
+    local orig_run_command = self.db.runCommand
+    local service = self
+    self.db.runCommand = function(db, ...)
+        local client = service.client
+        local channel = type(client) == "table" and client.__sock or nil
+        local sock_before = type(channel) == "table" and channel.__sock or nil
+        local reply = orig_run_command(db, ...)
+        service:_reset_if_not_primary(reply, sock_before)
+        return reply
+    end
+end
+
 function Database:init()
     local database = require("etc.cfg").database
     assert(database.password and database.password ~= "", "数据库密码未配置")
     self.client = connect_with_retry(database)
     self.db = self.client:getDB(database.name)
+    self:_install_primary_failover_guard()
     if self.initial_collection then
         self:ensure_collection(self.db, self.initial_collection)
     end
