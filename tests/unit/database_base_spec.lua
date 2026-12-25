@@ -1013,6 +1013,20 @@ describe("database.base", function()
                 assert.are.equal(before_conc + 2, #changehost_calls)
                 assert.is_false(fake_channel.__sock)
                 on_run_command = nil
+
+                -- 6. 经 backup 切换后 socketchannel.__host 已指向新节点但 client.host 仍滞留旧地址时，
+                --    重置连接优先使用 channel.__host/__port，避免再次切回已宕机的旧节点
+                fake_client.host = "mongo1"
+                fake_client.port = 27017
+                fake_channel.__host = "mongo2"
+                fake_channel.__port = 27018
+                fake_channel.__sock = { 304 }
+                queued_reply = { ok = 0, code = 10107, errmsg = "not primary" }
+                inst.db:runCommand("update", "players")
+                assert.are.equal(before_conc + 3, #changehost_calls)
+                assert.are.equal("mongo2", changehost_calls[#changehost_calls].host)
+                assert.are.equal(27018, changehost_calls[#changehost_calls].port)
+                assert.is_false(fake_channel.__sock)
             end)
             failover_scope:restore()
             assert.is_true(ok_run, tostring(err_run))

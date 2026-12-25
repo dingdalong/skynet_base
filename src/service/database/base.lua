@@ -415,15 +415,17 @@ function Database:_reset_if_not_primary(reply, sock_before)
     if not channel.__sock or (sock_before and channel.__sock ~= sock_before) then
         return false
     end
+    local host = channel.__host or client.host
+    local port = channel.__port or client.port
     log.warn(
         "database",
         "not_primary",
         "检测到 MongoDB 非主节点响应，重置连接触发重新寻主 host=%s port=%s code=%d",
-        tostring(client.host),
-        tostring(client.port),
+        tostring(host),
+        tostring(port),
         code
     )
-    pcall(channel.changehost, channel, client.host, client.port)
+    pcall(channel.changehost, channel, host, port)
     return true
 end
 
