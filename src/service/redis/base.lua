@@ -143,8 +143,18 @@ function Redis:_keepalive()
     end
     if self.is_cluster then
         if type(db.connections) == "table" then
-            for node_name, conn in pairs(db.connections) do
-                if type(conn.ping) == "function" then
+            -- ping 会经 socketchannel 让出协程，并发请求可能增删 connections；先拍节点名快照避免 pairs 报 invalid key to 'next'。
+            local node_names = {}
+            for node_name in pairs(db.connections) do
+                node_names[#node_names + 1] = node_name
+            end
+            for index = 1, #node_names do
+                if self.db ~= db or type(db.connections) ~= "table" then
+                    return
+                end
+                local node_name = node_names[index]
+                local conn = db.connections[node_name]
+                if type(conn) == "table" and type(conn.ping) == "function" then
                     local ok, err = pcall(conn.ping, conn)
                     if not ok then
                         log.warn("redis", "keepalive", "Redis 集群节点心跳保活失败 node=%s err=%s", tostring(node_name), tostring(err))

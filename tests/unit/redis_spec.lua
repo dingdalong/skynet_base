@@ -583,4 +583,88 @@ describe("redis.base 与 helper.redis_lock", function()
         assert.is_nil(g3)
         assert.are.equal("rpc_failed", err3)
     end)
+
+    it("集群心跳 _keepalive 先拍节点快照，ping 期间增删 connections 不会触发 invalid key to next", function()
+        local pinged = {}
+        local mutated = false
+        local deleted_target = nil
+        local connections = {}
+
+        local function make_node_conn(name)
+            return {
+                ping = function()
+                    pinged[name] = (pinged[name] or 0) + 1
+                    if not mutated then
+                        mutated = true
+                        -- 在首次 ping 挂起窗口内删除尚未遍历的其他节点并大量插入新键，迫使 Lua 哈希表 rehash。
+                        for other in pairs(connections) do
+                            if other ~= name and not pinged[other] then
+                                deleted_target = other
+                                connections[other] = nil
+                                break
+                            end
+                        end
+                        for i = 1, 32 do
+                            connections["10.0.1." .. tostring(i) .. ":6379"] = {
+                                ping = function()
+                                    pinged["new_" .. tostring(i)] = true
+                                    return "PONG"
+                                end,
+                            }
+                        end
+                    end
+                    return "PONG"
+                end,
+            }
+        end
+
+        local initial_nodes = {
+            "10.0.0.1:6379",
+            "10.0.0.2:6379",
+            "10.0.0.3:6379",
+            "10.0.0.4:6379",
+        }
+        for i = 1, #initial_nodes do
+            connections[initial_nodes[i]] = make_node_conn(initial_nodes[i])
+        end
+
+        local svc = RedisBase:new()
+        svc:init({
+            deps = {
+                cfg = { redis = { cluster_nodes = { "10.0.0.1:6379" }, keepalive_sec = 0 } },
+                rediscluster = {
+                    new = function()
+                        return {
+                            slots = { [0] = { host = "10.0.0.1", port = 6379 } },
+                            connections = connections,
+                            get_random_connection = function()
+                                return {
+                                    ping = function()
+                                        return "PONG"
+                                    end,
+                                }
+                            end,
+                            close_all_connection = function() end,
+                        }
+                    end,
+                },
+            },
+        })
+
+        assert.has_no.errors(function()
+            svc:_keepalive()
+        end)
+        assert.is_not_nil(deleted_target)
+        assert.is_nil(pinged[deleted_target])
+        local pinged_initial = 0
+        for i = 1, #initial_nodes do
+            local node = initial_nodes[i]
+            if node ~= deleted_target then
+                assert.are.equal(1, pinged[node])
+                pinged_initial = pinged_initial + 1
+            end
+        end
+        assert.are.equal(#initial_nodes - 1, pinged_initial)
+        assert.is_true(svc:close())
+    end)
 end)

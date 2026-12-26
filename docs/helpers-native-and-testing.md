@@ -20,7 +20,7 @@
 | 读取镜像盖章后的发布号 | `require("helper.node_version").read` | [node_version.lua](../src/lualib/helper/node_version.lua) |
 | 共享原生加密 C 模块与 `lua-utf8` 扩展 | `skynet_crypto`、`require("lua-utf8")` | [crypto.c](../native/crypto.c) · [toolchain.mk](../toolchain.mk) |
 | 唯一路径真源与测试路径展开 | `etc/config.path`、`etc/export_path.lua` | [config.path](../etc/config.path) · [export_path.lua](../etc/export_path.lua) |
-| 构建期校验与环境脚本 | `env-images`、`check_modules`、`stamp-version`、`check-submodules`、`console` | [env-images.sh](../deploy/env-images.sh) · [check_modules.lua](../deploy/check_modules.lua) · [stamp-version.sh](../deploy/stamp-version.sh) · [check-submodules.sh](../deploy/check-submodules.sh) · [console.sh](../deploy/console.sh) |
+| 构建期校验与环境脚本 | `env-images`、`check_modules`、`stamp-version`、`check-submodules`、`console`、`check_globals` | [env-images.sh](../deploy/env-images.sh) · [check_modules.lua](../deploy/check_modules.lua) · [stamp-version.sh](../deploy/stamp-version.sh) · [check-submodules.sh](../deploy/check-submodules.sh) · [console.sh](../deploy/console.sh) · [check_globals.lua](../tools/check_globals.lua) |
 | 离线单测打桩与基础集成断言 | `testkit.modules`、`testkit.support` | [modules.lua](../tests/testkit/modules.lua) · [support.lua](../tests/testkit/support.lua) |
 | 派生项目统一单测 Make 模板 | `include ../skynet_base/project.mk` | [project.mk](../project.mk) |
 
@@ -58,3 +58,4 @@
   - `make test-integration`：跑 9 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期、关服、跨节点 `cluster.auth`、HTTP/指标/辅助组件与 `network.rpc`、`skynet-console` 以及异步 DNS）。
   - `make test-example`：验证 `examples/minimal/` 最小三层起手骨架的运行冒烟与示例镜像构建。
   - `make check-format`：校验底座源码与配置格式。
+  - `make check-globals`：使用 Lua 5.5 `global <const> *` 静态扫描全仓隐式写全局。

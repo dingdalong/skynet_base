@@ -101,7 +101,7 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 | `deploy/entrypoint.sh` | `runtime` 镜像默认入口脚本，将容器 `SIGTERM`/`SIGINT` 翻译为 `<control_dir>/skynet-stop` 优雅关服请求（不强杀） |
 | `deploy/console.sh <status|stop> [port]` | `3rd/skynet-console` 客户端薄封装，查询节点状态或触发关服 |
 | `3rd/skynet-console/bin/skynet-console [-p 端口] [-w 秒] [命令]` | 连接本地 `skynet_console` 执行 `list`/`top`/`task`/`diagnose` 等现场诊断命令或进入 REPL |
-| `tools/format_sources.lua` / `tools/check_format.sh` | 支持 `--root <dir>` 对指定仓库根目录格式化与检查换行/尾空白 |
+| `tools/format_sources.lua` / `tools/check_format.sh` / `tools/check_globals.lua` | 支持 `--root <dir>` 对指定仓库根目录格式化、检查换行/尾空白，并用 Lua 5.5 `global <const> *` 静态拦截隐式写全局 |
 
 ---
 
@@ -114,6 +114,7 @@ make test-integration                                              # 底座 9 �
 make test-example                                                  # 验证最小三层起手骨架（运行冒烟与示例镜像构建）
 make monitor-check                                                 # 校验通用监控栈配置、告警规则单测、Alloy/Loki 与看板 JSON
 make check-format                                                  # 检查底座格式与换行规范
+make check-globals                                                 # 使用 Lua 5.5 静态拦截隐式全局变量
 make check-sdk                                                     # 底座文档覆盖、SB-* 经验与纯净度门禁
 ```
 

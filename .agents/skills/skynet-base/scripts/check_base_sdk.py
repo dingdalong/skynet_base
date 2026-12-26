@@ -8,6 +8,10 @@ import sys
 from pathlib import Path
 
 SELF_PATH = Path(__file__).resolve()
+IGNORED_SELF_SCRIPTS = {
+    SELF_PATH,
+    SELF_PATH.with_name("test_check_base_sdk.py"),
+}
 BASE_ROOT = SELF_PATH.parents[4]
 DOCS_DIR = BASE_ROOT / "docs"
 EXAMPLES_DIR = BASE_ROOT / "examples"
@@ -122,6 +126,255 @@ def strip_code_blocks(text: str) -> str:
     return "\n".join(out)
 
 
+def _match_long_bracket(text: str, pos: int) -> int | None:
+    """If text[pos:] begins with `[=*[` return number of `=` signs, else None."""
+    if pos >= len(text) or text[pos] != "[":
+        return None
+    j = pos + 1
+    while j < len(text) and text[j] == "=":
+        j += 1
+    if j < len(text) and text[j] == "[":
+        return j - pos - 1
+    return None
+
+
+def strip_lua_comments(text: str) -> str:
+    """Strip Lua line and block comments while preserving line count and string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(text[i])
+                    i += 1
+                elif c == quote:
+                    break
+            continue
+
+        if ch == "[":
+            eq = _match_long_bracket(text, i)
+            if eq is not None:
+                close_seq = "]" + ("=" * eq) + "]"
+                end = text.find(close_seq, i + eq + 2)
+                if end == -1:
+                    out.append(text[i:])
+                    break
+                out.append(text[i : end + len(close_seq)])
+                i = end + len(close_seq)
+                continue
+
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            eq = _match_long_bracket(text, i + 2)
+            if eq is not None:
+                close_seq = "]" + ("=" * eq) + "]"
+                end = text.find(close_seq, i + 2 + eq + 2)
+                if end == -1:
+                    comment_slice = text[i:]
+                    out.append("\n" * comment_slice.count("\n"))
+                    break
+                comment_slice = text[i : end + len(close_seq)]
+                out.append("\n" * comment_slice.count("\n"))
+                i = end + len(close_seq)
+                continue
+            end = text.find("\n", i + 2)
+            if end == -1:
+                break
+            i = end
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def tokenize_lua(text: str) -> list[tuple[str, str, int]]:
+    """Tokenize Lua source into (kind, value, lineno), skipping comments and whitespace."""
+    tokens: list[tuple[str, str, int]] = []
+    i = 0
+    n = len(text)
+    lineno = 1
+
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r\f\v":
+            i += 1
+            continue
+        if ch == "\n":
+            lineno += 1
+            i += 1
+            continue
+
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            eq = _match_long_bracket(text, i + 2)
+            if eq is not None:
+                close_seq = "]" + ("=" * eq) + "]"
+                end = text.find(close_seq, i + 2 + eq + 2)
+                if end == -1:
+                    break
+                lineno += text.count("\n", i, end + len(close_seq))
+                i = end + len(close_seq)
+                continue
+            end = text.find("\n", i + 2)
+            if end == -1:
+                break
+            i = end
+            continue
+
+        if ch in ("'", '"'):
+            quote = ch
+            start_line = lineno
+            i += 1
+            chars: list[str] = []
+            while i < n:
+                c = text[i]
+                i += 1
+                if c == "\n":
+                    lineno += 1
+                if c == "\\" and i < n:
+                    esc = text[i]
+                    i += 1
+                    if esc == "\n":
+                        lineno += 1
+                    chars.append(esc)
+                elif c == quote:
+                    break
+                else:
+                    chars.append(c)
+            tokens.append(("string", "".join(chars), start_line))
+            continue
+
+        if ch == "[":
+            eq = _match_long_bracket(text, i)
+            if eq is not None:
+                start_line = lineno
+                body_start = i + eq + 2
+                close_seq = "]" + ("=" * eq) + "]"
+                end = text.find(close_seq, body_start)
+                if end == -1:
+                    raw_val = text[body_start:]
+                    lineno += raw_val.count("\n")
+                    if raw_val.startswith("\n"):
+                        raw_val = raw_val[1:]
+                    tokens.append(("string", raw_val, start_line))
+                    break
+                raw_val = text[body_start:end]
+                lineno += text.count("\n", i, end + len(close_seq))
+                if raw_val.startswith("\r\n"):
+                    raw_val = raw_val[2:]
+                elif raw_val.startswith("\n"):
+                    raw_val = raw_val[1:]
+                tokens.append(("string", raw_val, start_line))
+                i = end + len(close_seq)
+                continue
+
+        if ch.isalpha() or ch == "_":
+            start = i
+            i += 1
+            while i < n and (text[i].isalnum() or text[i] == "_"):
+                i += 1
+            tokens.append(("ident", text[start:i], lineno))
+            continue
+
+        if ch.isdigit():
+            start = i
+            i += 1
+            while i < n and (text[i].isalnum() or text[i] in "._"):
+                i += 1
+            tokens.append(("number", text[start:i], lineno))
+            continue
+
+        if ch == ".":
+            if i + 2 < n and text[i : i + 3] == "...":
+                tokens.append(("punct", "...", lineno))
+                i += 3
+            elif i + 1 < n and text[i + 1] == ".":
+                tokens.append(("punct", "..", lineno))
+                i += 2
+            else:
+                tokens.append(("punct", ".", lineno))
+                i += 1
+            continue
+
+        if ch == ":" and i + 1 < n and text[i + 1] == ":":
+            tokens.append(("punct", "::", lineno))
+            i += 2
+            continue
+
+        tokens.append(("punct", ch, lineno))
+        i += 1
+
+    return tokens
+
+
+def find_randomkey_violations(text: str) -> list[int]:
+    """Return 1-based line numbers where code accesses `.randomkey`, `:randomkey`, or `['randomkey']`."""
+    tokens = tokenize_lua(text)
+    hit_lines: list[int] = []
+    for idx, (kind, val, lineno) in enumerate(tokens):
+        if kind == "ident" and val == "randomkey" and idx >= 1:
+            prev_kind, prev_val, _ = tokens[idx - 1]
+            if prev_kind == "punct" and prev_val in (".", ":"):
+                hit_lines.append(lineno)
+        elif (
+            kind == "punct"
+            and val == "]"
+            and idx >= 3
+            and tokens[idx - 1][0] == "string"
+            and tokens[idx - 1][1] == "randomkey"
+            and tokens[idx - 2][0] == "punct"
+            and tokens[idx - 2][1] == "["
+        ):
+            before_kind, before_val, _ = tokens[idx - 3]
+            if before_kind == "ident" or (before_kind == "punct" and before_val in (")", "]")):
+                hit_lines.append(tokens[idx - 1][2])
+    return hit_lines
+
+
+def check_lua_source_redlines(rel: str, raw_text: str, errors: list[str]) -> None:
+    lines = raw_text.splitlines()
+    code_text = strip_lua_comments(raw_text)
+    code_lines = code_text.splitlines()
+    in_runtime = rel.startswith(("src/", "tests/testkit/"))
+
+    for lineno, code_line in enumerate(code_lines, start=1):
+        raw_line = lines[lineno - 1].strip() if lineno - 1 < len(lines) else code_line.strip()
+        if in_runtime and SOCKET_BIND_RE.search(code_line):
+            errors.append(
+                f"禁止在 Skynet 服务或测试工具中对管道使用 socket.bind (SB-004): "
+                f"{rel}:{lineno}: {raw_line}"
+            )
+        if rel.startswith("src/") and rel not in GETENV_ALLOWED_FILES and GETENV_RE.search(code_line):
+            errors.append(
+                f"禁止在 config/loader.lua 之外的底座源码直接调用 os.getenv / skynet.getenv: "
+                f"{rel}:{lineno}: {raw_line}"
+            )
+        for target in REQUIRE_RE.findall(code_line):
+            t_lower = target.lower()
+            if any(tok in t_lower for tok in FORBIDDEN_STRUCTURAL_TOKENS) or any(
+                t_lower.startswith(pref) for pref in FORBIDDEN_REQUIRE_PREFIXES
+            ):
+                errors.append(
+                    f"底座 Lua require 纯净度违规：{rel}:{lineno} -> require('{target}')"
+                )
+
+    if in_runtime:
+        for lineno in find_randomkey_violations(raw_text):
+            raw_line = lines[lineno - 1].strip() if lineno - 1 < len(lines) else ""
+            errors.append(
+                f"禁止使用弱随机 randomkey（二进制随机字节改用 helper.crypto.random_bytes，文本令牌改用 helper.crypto.random_hex）: "
+                f"{rel}:{lineno}: {raw_line}"
+            )
+
+
 def check_trailing_newline(path: Path, errors: list[str]) -> str:
     raw = path.read_bytes()
     rel = rel_str(path)
@@ -224,7 +477,7 @@ def check_lessons(anchor_cache: dict[Path, set[str]], errors: list[str]) -> int:
             )
 
     for path in iter_base_files():
-        if path.resolve() in (LESSONS_DOC.resolve(), SELF_PATH):
+        if path.resolve() in (LESSONS_DOC.resolve(), *IGNORED_SELF_SCRIPTS):
             continue
         if path.suffix not in TEXT_SUFFIXES and path.name not in TEXT_NAMES:
             continue
@@ -242,7 +495,7 @@ def check_purity_and_redlines(errors: list[str]) -> tuple[int, int]:
     scanned_lua = 0
 
     for path in iter_base_files():
-        if path.resolve() == SELF_PATH:
+        if path.resolve() in IGNORED_SELF_SCRIPTS:
             continue
         rel = rel_str(path)
         lower_rel = rel.lower()
@@ -266,26 +519,7 @@ def check_purity_and_redlines(errors: list[str]) -> tuple[int, int]:
             in_runtime = rel.startswith(("src/", "tests/testkit/"))
             if in_runtime:
                 scanned_lua += 1
-            for lineno, line in enumerate(lines, start=1):
-                code_line = line.split("--", 1)[0]
-                if in_runtime and SOCKET_BIND_RE.search(code_line):
-                    errors.append(
-                        f"禁止在 Skynet 服务或测试工具中对管道使用 socket.bind (SB-004): "
-                        f"{rel}:{lineno}: {line.strip()}"
-                    )
-                if rel.startswith("src/") and rel not in GETENV_ALLOWED_FILES and GETENV_RE.search(code_line):
-                    errors.append(
-                        f"禁止在 config/loader.lua 之外的底座源码直接调用 os.getenv / skynet.getenv: "
-                        f"{rel}:{lineno}: {line.strip()}"
-                    )
-                for target in REQUIRE_RE.findall(code_line):
-                    t_lower = target.lower()
-                    if any(tok in t_lower for tok in FORBIDDEN_STRUCTURAL_TOKENS) or any(
-                        t_lower.startswith(pref) for pref in FORBIDDEN_REQUIRE_PREFIXES
-                    ):
-                        errors.append(
-                            f"底座 Lua require 纯净度违规：{rel}:{lineno} -> require('{target}')"
-                        )
+            check_lua_source_redlines(rel, content, errors)
 
         if rel.startswith("native/") and path.suffix == ".c":
             for lineno, line in enumerate(lines, start=1):
@@ -361,7 +595,7 @@ def main() -> int:
         f"skynet-base 自检通过：{len(topic_docs)} 份主题手册均已接入 README 与 Skill，"
         f"覆盖 {len(lua_files)} 个 Lua 模块、{len(native_files)} 个 C 模块、{len(testkit_files)} 个测试工具，"
         f"{lesson_count} 条 SB-* 经验有效，扫描 {scanned_files} 个文件（{scanned_lua} 个运行期 Lua）"
-        f"纯净度、getenv 与 socket.bind 红线全部通过。"
+        f"纯净度、getenv、socket.bind 与 randomkey 红线全部通过。"
     )
     return 0
 
