@@ -6,6 +6,8 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -25,6 +27,12 @@ class CheckBaseSdkTests(unittest.TestCase):
             "local k = client_crypt['randomkey']()\n",
             "local k = client_crypt[ [[randomkey]] ]()\n",
             'local k = require("client.crypt")["randomkey"]()\n',
+            'local fn = require "client.crypt"["randomkey"]\n',
+            'local fn = require [[client.crypt]]["randomkey"]\n',
+            'local k = crypt[("randomkey")]()\n',
+            'local k = crypt[(("randomkey"))]()\n',
+            'local k = require "client.crypt"[("randomkey")]()\n',
+            'local k = load_mod { a = 1 }["randomkey"]()\n',
             "local k = crypt\n    .randomkey()\n",
         ]
         for code in samples:
@@ -48,8 +56,9 @@ local message3 = [[crypt.randomkey]]
 local message4 = [=[client_crypt["randomkey"]()]=]
 local randomkey = "safe_var"
 local result = "prefix:" .. randomkey
-local tbl = { ["randomkey"] = 1, randomkey = 2 }
-return message1, message2, message3, message4, result, tbl
+local tbl = { ["randomkey"] = 1, [("randomkey")] = 2, randomkey = 3 }
+local other_key = crypt[("randomkey") .. "_suffix"]
+return message1, message2, message3, message4, result, tbl, other_key
 """
         errors: list[str] = []
         checker.check_lua_source_redlines("src/lualib/helper/sample.lua", code, errors)
@@ -79,6 +88,31 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
         checker.check_lua_source_redlines("src/lualib/helper/other.lua", code, errors_denied)
         self.assertEqual(len(errors_denied), 1)
         self.assertIn("os.getenv", errors_denied[0])
+
+    def test_check_lessons_catches_multi_space_duplicate_and_invalid_calendar_date(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            lessons = root / "LESSONS.md"
+            lessons.write_text(
+                "# Skynet Base 通用运行经验\n\n"
+                "下一编号：SB-002\n\n"
+                '<a id="sb-001"></a>\n\n'
+                "### SB-001 第一条\n\n"
+                "正文一。\n\n"
+                "Verified · Seen: 1× (2026-02-31)\n\n"
+                "###  SB-001 第二条（多空格）\n\n"
+                "正文二。\n\n"
+                "Verified · Seen: 1× (2026-12-26)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            with (
+                mock.patch.object(checker, "BASE_ROOT", root),
+                mock.patch.object(checker, "LESSONS_DOC", lessons),
+            ):
+                checker.check_lessons({}, errors)
+            self.assertTrue(any("重复编号 SB-001" in err for err in errors), errors)
+            self.assertTrue(any("2026-02-31" in err for err in errors), errors)
 
 
 if __name__ == "__main__":

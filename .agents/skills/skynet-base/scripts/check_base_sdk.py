@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 import sys
 from pathlib import Path
@@ -319,24 +320,46 @@ def find_randomkey_violations(text: str) -> list[int]:
     """Return 1-based line numbers where code accesses `.randomkey`, `:randomkey`, or `['randomkey']`."""
     tokens = tokenize_lua(text)
     hit_lines: list[int] = []
+    n = len(tokens)
     for idx, (kind, val, lineno) in enumerate(tokens):
         if kind == "ident" and val == "randomkey" and idx >= 1:
             prev_kind, prev_val, _ = tokens[idx - 1]
             if prev_kind == "punct" and prev_val in (".", ":"):
                 hit_lines.append(lineno)
-        elif (
-            kind == "punct"
-            and val == "]"
-            and idx >= 3
-            and tokens[idx - 1][0] == "string"
-            and tokens[idx - 1][1] == "randomkey"
-            and tokens[idx - 2][0] == "punct"
-            and tokens[idx - 2][1] == "["
-        ):
-            before_kind, before_val, _ = tokens[idx - 3]
-            if before_kind == "ident" or (before_kind == "punct" and before_val in (")", "]")):
-                hit_lines.append(tokens[idx - 1][2])
+        elif kind == "punct" and val == "[" and idx >= 1:
+            before_kind, before_val, _ = tokens[idx - 1]
+            is_prefix_end = (
+                before_kind in ("ident", "string")
+                or (before_kind == "punct" and before_val in (")", "]", "}"))
+            )
+            if not is_prefix_end:
+                continue
+            j = idx + 1
+            paren_depth = 0
+            while j < n and tokens[j][0] == "punct" and tokens[j][1] == "(":
+                paren_depth += 1
+                j += 1
+            if j >= n or tokens[j][0] != "string" or tokens[j][1] != "randomkey":
+                continue
+            str_lineno = tokens[j][2]
+            j += 1
+            matched_parens = 0
+            while matched_parens < paren_depth and j < n and tokens[j][0] == "punct" and tokens[j][1] == ")":
+                matched_parens += 1
+                j += 1
+            if matched_parens == paren_depth and j < n and tokens[j][0] == "punct" and tokens[j][1] == "]":
+                hit_lines.append(str_lineno)
     return hit_lines
+
+
+def is_valid_iso_date(value: str) -> bool:
+    if not DATE_RE.match(value):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
 
 
 def check_lua_source_redlines(rel: str, raw_text: str, errors: list[str]) -> None:
@@ -437,7 +460,7 @@ def check_lessons(anchor_cache: dict[Path, set[str]], errors: list[str]) -> int:
     check_links(LESSONS_DOC, anchor_cache, errors)
 
     anchors = {a.lower() for a in ANCHOR_RE.findall(text)}
-    sections = [s for s in SB_SPLIT_RE.split(text) if s.startswith("### SB-")]
+    sections = [s for s in SB_SPLIT_RE.split(text) if SB_SPLIT_RE.match(s)]
     entries: set[str] = set()
 
     for raw_section in sections:
@@ -456,8 +479,8 @@ def check_lessons(anchor_cache: dict[Path, set[str]], errors: list[str]) -> int:
         seen_count = int(count_str)
         if sbid.lower() not in anchors:
             errors.append(f'LESSONS.md: 缺少小写锚点 <a id="{sbid.lower()}"></a> ({sbid})')
-        if any(not DATE_RE.match(d) for d in dates):
-            errors.append(f"LESSONS.md: 日期格式必须为 YYYY-MM-DD ({sbid}: {dates})")
+        if any(not is_valid_iso_date(d) for d in dates):
+            errors.append(f"LESSONS.md: 日期无效或格式不是 YYYY-MM-DD ({sbid}: {dates})")
         if seen_count != len(dates):
             errors.append(f"LESSONS.md: Seen 次数与日期数不一致 ({sbid}: {seen_count}× vs {dates})")
         if len(set(dates)) != len(dates):
