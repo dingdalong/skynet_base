@@ -587,7 +587,8 @@ describe("redis.base 与 helper.redis_lock", function()
     it("集群心跳 _keepalive 先拍节点快照，ping 期间增删 connections 不会触发 invalid key to next", function()
         local pinged = {}
         local mutated = false
-        local deleted_target = nil
+        local deleted_current = nil
+        local deleted_other = nil
         local connections = {}
 
         local function make_node_conn(name)
@@ -596,10 +597,13 @@ describe("redis.base 与 helper.redis_lock", function()
                     pinged[name] = (pinged[name] or 0) + 1
                     if not mutated then
                         mutated = true
-                        -- 在首次 ping 挂起窗口内删除尚未遍历的其他节点并大量插入新键，迫使 Lua 哈希表 rehash。
+                        -- 在首次 ping 挂起窗口内同时删除当前正在 ping 的节点本身与一个未遍历节点，
+                        -- 再大量插入新键迫使 Lua 哈希表 rehash：未拍快照的 pairs(db.connections) 恢复后必报 invalid key to 'next'。
+                        deleted_current = name
+                        connections[name] = nil
                         for other in pairs(connections) do
                             if other ~= name and not pinged[other] then
-                                deleted_target = other
+                                deleted_other = other
                                 connections[other] = nil
                                 break
                             end
@@ -654,17 +658,22 @@ describe("redis.base 与 helper.redis_lock", function()
         assert.has_no.errors(function()
             svc:_keepalive()
         end)
-        assert.is_not_nil(deleted_target)
-        assert.is_nil(pinged[deleted_target])
+        assert.is_not_nil(deleted_current)
+        assert.are.equal(1, pinged[deleted_current])
+        assert.is_not_nil(deleted_other)
+        assert.is_nil(pinged[deleted_other])
         local pinged_initial = 0
         for i = 1, #initial_nodes do
             local node = initial_nodes[i]
-            if node ~= deleted_target then
+            if node ~= deleted_other then
                 assert.are.equal(1, pinged[node])
                 pinged_initial = pinged_initial + 1
             end
         end
         assert.are.equal(#initial_nodes - 1, pinged_initial)
+        for i = 1, 32 do
+            assert.is_nil(pinged["new_" .. tostring(i)])
+        end
         assert.is_true(svc:close())
     end)
 end)

@@ -72,6 +72,6 @@ Verified · Seen: 1× (2026-12-26)
 
 ### SB-009 Skynet RPC 打包会剥离表元表，同进程跨服务传空 JSON 数组须用 `cjson.empty_array`
 
-Skynet `lua-seri.c` 序列化表时不保留 metatable；若上游服务给空表贴 `cjson.empty_array_mt` 再经本节点 RPC 交给下游服务调用 `cjson.encode`，下游收到的仍是无元表的普通空表并被编码为 JSON 对象 `{}` 而非 `[]`，导致强类型调用方反序列化失败。同进程跨服务传递空 JSON 数组须在对外返回边界使用 `cjson.empty_array` 占位值（进程内静态 C 地址 lightuserdata，`lua-seri.c` 原样透传且同进程跨 VM 指针恒等），并直接验收下游输出的原始 JSON 文本；该占位值为进程内指针，**严禁经 Cluster 跨节点传递**。 [http_server.lua](src/lualib/helper/http_server.lua)
+Skynet `lua-seri.c` 序列化表时不保留 metatable；若上游服务给空表贴 `cjson.empty_array_mt` 再经本节点 RPC 交给下游服务调用 `cjson.encode`，下游收到的仍是无元表的普通空表并被编码为 JSON 对象 `{}` 而非 `[]`，导致强类型调用方反序列化失败。同进程跨服务传递空 JSON 数组须在对外返回边界使用 `cjson.empty_array` 占位值（进程内静态 C 地址 lightuserdata，`lua-seri.c` 原样透传且同进程跨 VM 指针恒等），并直接验收下游输出的原始 JSON 文本；该占位值为进程内指针，**严禁经 Cluster 跨节点传递**。 [lua-seri.c](3rd/skynet/lualib-src/lua-seri.c)、[lua_cjson.c](3rd/lua-cjson/lua_cjson.c)
 
 Verified · Seen: 1× (2026-12-26)
