@@ -72,7 +72,6 @@ TEXT_SUFFIXES = {
     ".json",
     ".yaml",
     ".yml",
-    ".alloy",
     ".env",
     ".py",
     ".config",

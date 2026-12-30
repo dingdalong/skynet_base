@@ -53,3 +53,16 @@
 - 服务初始化时按 `params.log_level` → `etc.cfg.runtime.log_level`（对应环境变量 `SKYNET_LOG_LEVEL`）自动应用初始级别。
 - 调用 `.main` 的 `set_log_level` 命令可先更新 `.main` 并并行广播到全节点已注册服务，返回 `{ level, updated, failed }`。
 - 可通过 `log.set_alert_hook(fn)` 注册非让出告警钩子，在 `log.failure` 输出后触发（内置 `<close>` 防递归守卫并隔离钩子异常，钩子内严禁让出，建议仅 `skynet.send` 发往节点级告警聚合服务）。
+
+---
+
+## 四、容器 `/metrics`、标签与 stdout 日志暴露契约
+
+底座仅负责暴露标准化可观测接口与日志格式，监控栈（Prometheus / Alertmanager / Loki / Grafana / Alloy 等）由外部独立基础设施部署维护。
+
+- **容器自动发现标签**：
+  - `skynet.metrics.port`（必填）：节点内部 HTTP admin 端口；
+  - `skynet.metrics.path`（可选）：抓取路径，缺省 `/metrics`；
+  - `skynet.node`（可选）：节点名称，缺省回退至容器/服务名。
+- **网络与端口安全边界**：严禁将节点内部 admin 端口映射到宿主机或公网，也禁止带 `skynet.metrics.port` 的容器使用 `network_mode: host`；容器内服务可将 admin 绑定地址设为 `0.0.0.0`（默认仍为 `127.0.0.1`），由同机采集器通过容器内网 IP 抓取。
+- **标准 stdout 日志格式**：Skynet 与业务服务不自行管理本地日志文件与轮转，统一经 `skynet.error` 输出到容器 stdout（行首格式 `[:%08x] ` 便于外部采集器折叠多行 Lua `stack traceback`），单行 `[audit]` / `[alert]` 标识供外部日志分类与分级保留。
