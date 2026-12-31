@@ -18,4 +18,4 @@
 	url = https://github.com/starwing/luautf8.git
 [submodule "3rd/skynet-console"]
 	path = 3rd/skynet-console
-	url = https://github.com/dingdalong/skynet-console.git
+	url = ../skynet-console.git

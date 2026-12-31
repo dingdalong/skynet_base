@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
-export BASE_IMAGE_MODE BASE_IMAGE_REGISTRY BASE_IMAGE_TAG BASE_IMAGE_PULL_ALWAYS OFFLINE BUILD_NETWORK BUILD_PLATFORM EXPORT_PLATFORM
+export BASE_IMAGE_MODE BASE_IMAGE_REGISTRY BASE_IMAGE_TAG BASE_IMAGE_PULL_ALWAYS OFFLINE BUILD_NETWORK BUILD_PLATFORM EXPORT_PLATFORM DEBIAN_IMAGE LUAROCKS_URL LUALS_RELEASE_BASE_URL
 
 BASE_ROOT := $(CURDIR)
 MOUNT_ROOT := $(shell top="$$(git rev-parse --show-superproject-working-tree 2>/dev/null || true)"; if [ -n "$$top" ]; then printf '%s' "$$top"; else git rev-parse --show-toplevel 2>/dev/null || pwd; fi)
@@ -47,7 +47,7 @@ help:
 		"  make test-example     验证最小三层起手骨架（运行冒烟与离线示例镜像构建）" \
 		"  make check-format     检查底座源码与配置文件格式" \
 		"  make check-globals    使用 Lua 5.5 静态检查全仓隐式全局变量" \
-		"  make check            执行底座完整门禁（与 GitHub Actions CI 一致）"
+		"  make check            执行底座完整门禁（与 CI 流水线一致）"
 
 check-submodules:
 	@sh deploy/check-submodules.sh

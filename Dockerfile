@@ -1,7 +1,8 @@
-FROM debian:13 AS build-tools
+ARG DEBIAN_IMAGE=debian:13
+
+FROM ${DEBIAN_IMAGE} AS build-tools
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libssl-dev libreadline-dev \
     && rm -rf /var/lib/apt/lists/*
-LABEL org.opencontainers.image.source="https://github.com/dingdalong/skynet_base"
 WORKDIR /opt/skynet/server/skynet_base
 
 FROM build-tools AS build
@@ -13,10 +14,9 @@ RUN make -f toolchain.mk build
 RUN --network=none sh deploy/build-luaposix.sh \
     && cp -R /opt/posix/posix ./luaclib/posix
 
-FROM debian:13 AS runtime
+FROM ${DEBIAN_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-LABEL org.opencontainers.image.source="https://github.com/dingdalong/skynet_base"
 WORKDIR /opt/skynet/server/skynet_base
 COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/skynet ./3rd/skynet/skynet
 COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/cservice ./3rd/skynet/cservice
@@ -49,7 +49,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     jq netcat-openbsd openssl python3 unzip \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/skynet /opt/skynet
-RUN curl -fsSL https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.gz \
+ARG LUAROCKS_URL=https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.gz
+RUN curl -fsSL "${LUAROCKS_URL}" \
     | tar xz -C /tmp \
     && cd /tmp/luarocks-3.13.0 \
     && lua_dir=/opt/skynet/server/skynet_base/3rd/skynet/3rd/lua \
@@ -70,12 +71,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends git clang-forma
     && rm -rf /var/lib/apt/lists/* \
     && ln -s /usr/bin/clang-format-19 /usr/local/bin/clang-format
 ARG TARGETARCH
+ARG LUALS_RELEASE_BASE_URL=https://github.com/LuaLS/lua-language-server/releases/download/3.19.2
 RUN case "$TARGETARCH" in \
         arm64) arch=arm64; checksum=17b8e401a874440adeb649e5024c364f2bb9d15156c74a40e56d1ae9a1b2e4f2 ;; \
         amd64) arch=x64; checksum=93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947 ;; \
         *) printf '不支持 LuaLS 架构：%s\n' "$TARGETARCH" >&2; exit 1 ;; \
     esac \
-    && curl -fSL --retry 3 -o /tmp/luals.tar.gz "https://github.com/LuaLS/lua-language-server/releases/download/3.19.2/lua-language-server-3.19.2-linux-$arch.tar.gz" \
+    && curl -fSL --retry 3 -o /tmp/luals.tar.gz "${LUALS_RELEASE_BASE_URL}/lua-language-server-3.19.2-linux-$arch.tar.gz" \
     && printf '%s  %s\n' "$checksum" /tmp/luals.tar.gz | sha256sum -c - \
     && mkdir /opt/luals && tar -xzf /tmp/luals.tar.gz -C /opt/luals \
     && rm /tmp/luals.tar.gz

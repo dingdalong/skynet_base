@@ -14,9 +14,9 @@
    ```sh
    git init -b main my_project && cd my_project
    ```
-2. **挂载 `skynet_base` 子模块并钉在稳定 tag**：
+2. **挂载 `skynet_base` 子模块并钉在稳定 tag**（同组织/群组推荐使用相对路径 `../skynet_base.git`，自动适配 GitHub / GitLab / Gitea 与 SSH/HTTPS；跨组织时替换为完整仓库 URL）：
    ```sh
-   git submodule add https://github.com/dingdalong/skynet_base.git server/skynet_base
+   git submodule add ../skynet_base.git server/skynet_base
    git -C server/skynet_base checkout <最新稳定 tag>
    git submodule update --init --recursive
    ```

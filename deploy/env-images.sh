@@ -115,9 +115,13 @@ build_target() {
     target=$1
     ref=$2
     sh "$BASE_DIR/deploy/check-submodules.sh"
+    set -- --load -f Dockerfile --target "$target" -t "$ref"
+    [ -z "${DEBIAN_IMAGE:-}" ] || set -- --build-arg "DEBIAN_IMAGE=$DEBIAN_IMAGE" "$@"
+    [ -z "${LUAROCKS_URL:-}" ] || set -- --build-arg "LUAROCKS_URL=$LUAROCKS_URL" "$@"
+    [ -z "${LUALS_RELEASE_BASE_URL:-}" ] || set -- --build-arg "LUALS_RELEASE_BASE_URL=$LUALS_RELEASE_BASE_URL" "$@"
     (
         cd "$BASE_DIR"
-        sh deploy/docker-build.sh --load -f Dockerfile --target "$target" -t "$ref" .
+        sh deploy/docker-build.sh "$@" .
     )
 }
 

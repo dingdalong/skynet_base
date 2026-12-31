@@ -67,5 +67,5 @@
    - 检查监控中心机自身：确认 Prometheus（已设时间+体积上限）与 Loki（普通日志 7 天、审计日志 90 天）所在卷是否在预期内。
 2. **宿主机命令核查与处置**：
    - 执行 `docker system df` 与 `docker system df -v` 查看镜像、停止容器、构建缓存与数据卷占用；
-   - 执行 `du -sh /var/lib/docker/containers/*/*-json.log 2>/dev/null | sort -hr | head` 核对单容器 JSON 日志体积（确认日志轮转已生效）；
+   - 执行 `du -sh /var/lib/docker/containers/*/*-json.log 2>/dev/null | sort -hr | head` 核对单容器 JSON 日志体积（若 Docker `data-root` 已迁至其他目录，将 `/var/lib/docker` 替换为实际目录，确认日志轮转已生效）；
    - 若定位到某服务刷错误日志，先通过日志级别接口或修复根因止血，再按需清理无用旧镜像或构建缓存（`docker image prune` / `docker builder prune`，**切勿误删数据库与监控数据卷**）。
