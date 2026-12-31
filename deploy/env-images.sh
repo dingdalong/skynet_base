@@ -244,18 +244,19 @@ cmd_export() {
             docker save -o "$tmp_out" $image_list
             ;;
     esac
-    mv -f "$tmp_out" "$output"
 
     {
         printf 'created_at=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
         printf 'base_tag=%s\n' "$BASE_TAG"
         printf 'export_platform=%s\n' "${EXPORT_PLATFORM:-host}"
         for img in $image_list; do
-            plat=$(image_platform "$img")
+            plat=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$img")
             id=$(docker image inspect --format '{{.Id}}' "$img")
             printf 'image=%s platform=%s id=%s\n' "$img" "$plat" "$id"
         done
     } > "$tmp_manifest"
+
+    mv -f "$tmp_out" "$output"
     mv -f "$tmp_manifest" "$manifest"
     trap - EXIT INT TERM
 

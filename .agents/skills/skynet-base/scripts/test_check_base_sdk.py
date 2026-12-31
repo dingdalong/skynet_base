@@ -129,7 +129,12 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
                 'if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then\n'
                 '  case "$*" in\n'
                 '    *"{{.Os}}/{{.Architecture}}"*) echo "linux/amd64" ;;\n'
-                '    *"{{.Id}}"*) echo "sha256:deadbeef" ;;\n'
+                '    *"{{.Id}}"*)\n'
+                '      if [ "${MOCK_INSPECT_ID_FAIL:-0}" = "1" ]; then\n'
+                '        echo "inspect id failed" >&2\n'
+                '        exit 1\n'
+                '      fi\n'
+                '      echo "sha256:deadbeef" ;;\n'
                 '  esac\n'
                 '  exit 0\n'
                 'fi\n'
@@ -140,7 +145,8 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
                 '    if [ -n "$out" ]; then printf "partial" > "$out"; else printf "partial"; fi\n'
                 '    exit 42\n'
                 '  fi\n'
-                '  if [ -n "$out" ]; then printf "fake-tar-content" > "$out"; else printf "fake-tar-content"; fi\n'
+                '  payload="${MOCK_SAVE_PAYLOAD:-fake-tar-content}"\n'
+                '  if [ -n "$out" ]; then printf "%s" "$payload" > "$out"; else printf "%s" "$payload"; fi\n'
                 '  exit 0\n'
                 'fi\n'
                 'exit 1\n',
@@ -188,6 +194,29 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
                 subprocess.run(["gzip", "-t", str(ok_out)]).returncode,
                 0,
             )
+
+            # 3. 清单阶段 docker image inspect 失败时，既有归档与既有清单均须原样保留且不留临时文件
+            orig_archive_bytes = ok_out.read_bytes()
+            orig_manifest_text = manifest.read_text(encoding="utf-8")
+            inspect_fail_env = dict(
+                base_env,
+                MOCK_INSPECT_ID_FAIL="1",
+                MOCK_SAVE_PAYLOAD="new-tar-payload-should-not-replace",
+            )
+            res_inspect_fail = subprocess.run(
+                ["sh", str(env_script), "export", str(ok_out)],
+                env=inspect_fail_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(
+                res_inspect_fail.returncode,
+                0,
+                res_inspect_fail.stdout + res_inspect_fail.stderr,
+            )
+            self.assertEqual(ok_out.read_bytes(), orig_archive_bytes)
+            self.assertEqual(manifest.read_text(encoding="utf-8"), orig_manifest_text)
+            self.assertEqual(sorted(p.name for p in tmp.glob("ok.tar.gz*")), ["ok.tar.gz", "ok.tar.gz.manifest.txt"])
 
 
 if __name__ == "__main__":
