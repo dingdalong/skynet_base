@@ -149,6 +149,9 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
             mock_docker.chmod(mock_docker.stat().st_mode | stat.S_IXUSR)
 
             base_env = os.environ.copy()
+            base_env.pop("BASE_IMAGE_MODE", None)
+            base_env.pop("BASE_IMAGE_REGISTRY", None)
+            base_env.pop("EXPORT_PLATFORM", None)
             base_env["PATH"] = f"{mock_bin}:{base_env.get('PATH', '')}"
             base_env["OFFLINE"] = "1"
             base_env["BASE_IMAGE_TAG"] = "v0.11.1"
