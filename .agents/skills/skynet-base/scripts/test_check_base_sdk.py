@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import os
+import stat
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -113,6 +116,75 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
                 checker.check_lessons({}, errors)
             self.assertTrue(any("重复编号 SB-001" in err for err in errors), errors)
             self.assertTrue(any("2026-02-31" in err for err in errors), errors)
+
+    def test_env_images_export_fails_closed_on_docker_save_error(self) -> None:
+        env_script = checker.BASE_ROOT / "deploy" / "env-images.sh"
+        with TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            mock_bin = tmp / "bin"
+            mock_bin.mkdir()
+            mock_docker = mock_bin / "docker"
+            mock_docker.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then\n'
+                '  case "$*" in\n'
+                '    *"{{.Os}}/{{.Architecture}}"*) echo "linux/amd64" ;;\n'
+                '    *"{{.Id}}"*) echo "sha256:deadbeef" ;;\n'
+                '  esac\n'
+                '  exit 0\n'
+                'fi\n'
+                'if [ "$1" = "save" ]; then\n'
+                '  out=""\n'
+                '  if [ "$2" = "-o" ]; then out="$3"; fi\n'
+                '  if [ "${MOCK_SAVE_FAIL:-0}" = "1" ]; then\n'
+                '    if [ -n "$out" ]; then printf "partial" > "$out"; else printf "partial"; fi\n'
+                '    exit 42\n'
+                '  fi\n'
+                '  if [ -n "$out" ]; then printf "fake-tar-content" > "$out"; else printf "fake-tar-content"; fi\n'
+                '  exit 0\n'
+                'fi\n'
+                'exit 1\n',
+                encoding="utf-8",
+            )
+            mock_docker.chmod(mock_docker.stat().st_mode | stat.S_IXUSR)
+
+            base_env = os.environ.copy()
+            base_env["PATH"] = f"{mock_bin}:{base_env.get('PATH', '')}"
+            base_env["OFFLINE"] = "1"
+            base_env["BASE_IMAGE_TAG"] = "v0.11.1"
+            base_env["ENV_BASE_TARGETS"] = "runtime"
+
+            # 1. docker save 返回 42 时必须非 0 退出且不残留归档、临时文件或清单
+            bad_out = tmp / "fail.tar.gz"
+            fail_env = dict(base_env, MOCK_SAVE_FAIL="1")
+            res_fail = subprocess.run(
+                ["sh", str(env_script), "export", str(bad_out)],
+                env=fail_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_fail.returncode, 0, res_fail.stdout + res_fail.stderr)
+            self.assertFalse(bad_out.exists())
+            self.assertFalse(Path(f"{bad_out}.manifest.txt").exists())
+            self.assertEqual(list(tmp.glob("fail.tar.gz*")), [])
+
+            # 2. docker save 成功时生成合法 gzip 归档与清单
+            ok_out = tmp / "ok.tar.gz"
+            res_ok = subprocess.run(
+                ["sh", str(env_script), "export", str(ok_out)],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            self.assertTrue(ok_out.is_file())
+            manifest = Path(f"{ok_out}.manifest.txt")
+            self.assertTrue(manifest.is_file())
+            self.assertIn("base_tag=v0.11.1", manifest.read_text(encoding="utf-8"))
+            self.assertEqual(
+                subprocess.run(["gzip", "-t", str(ok_out)]).returncode,
+                0,
+            )
 
 
 if __name__ == "__main__":

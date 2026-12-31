@@ -227,17 +227,24 @@ cmd_export() {
 
     out_dir=$(dirname "$output")
     mkdir -p "$out_dir"
+    tmp_tar="${output}.tar.tmp.$$"
     tmp_out="${output}.tmp.$$"
     manifest="${output}.manifest.txt"
-    trap 'rm -f "$tmp_out"' EXIT INT TERM
+    tmp_manifest="${manifest}.tmp.$$"
+    trap 'rm -f "$tmp_tar" "$tmp_out" "$tmp_manifest"' EXIT INT TERM
 
     # shellcheck disable=SC2086
     case "$output" in
-        *.gz) docker save $image_list | gzip -c > "$tmp_out" ;;
-        *) docker save -o "$tmp_out" $image_list ;;
+        *.gz)
+            docker save -o "$tmp_tar" $image_list
+            gzip -c "$tmp_tar" > "$tmp_out"
+            rm -f "$tmp_tar"
+            ;;
+        *)
+            docker save -o "$tmp_out" $image_list
+            ;;
     esac
-    mv "$tmp_out" "$output"
-    trap - EXIT INT TERM
+    mv -f "$tmp_out" "$output"
 
     {
         printf 'created_at=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -248,7 +255,9 @@ cmd_export() {
             id=$(docker image inspect --format '{{.Id}}' "$img")
             printf 'image=%s platform=%s id=%s\n' "$img" "$plat" "$id"
         done
-    } > "$manifest"
+    } > "$tmp_manifest"
+    mv -f "$tmp_manifest" "$manifest"
+    trap - EXIT INT TERM
 
     printf '已导出离线环境镜像包：%s\n' "$output"
     printf '清单文件：%s\n' "$manifest"
@@ -266,7 +275,10 @@ cmd_import() {
     fi
 
     case "$input" in
-        *.gz) gzip -dc "$input" | docker load ;;
+        *.gz)
+            gzip -t "$input"
+            gzip -dc "$input" | docker load
+            ;;
         *) docker load -i "$input" ;;
     esac
 
