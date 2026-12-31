@@ -4,7 +4,7 @@
 
 它提供开箱即用的基础能力：Skynet 运行时、Lua 5.5 标准库扩展、类与热修内核、节点启动与逆序单阶段关服、节点内超时 RPC、集群大小包保序与可选白名单鉴权、配置合并校验器、MongoDB 基类、共享 Protobuf 与加密扩展、格式化工具链与测试脚手架。
 
-> - 面向 AI 编程 Agent 的检索导航、归属决策与自检入口见 [.agents/skills/skynet-base/SKILL.md](.agents/skills/skynet-base/SKILL.md)。
+> - 独立开发红线与验证门禁见 [AGENTS.md](AGENTS.md)，面向 AI 编程 Agent 的检索导航、归属决策与自检入口见 [.agents/skills/skynet-base/SKILL.md](.agents/skills/skynet-base/SKILL.md)。
 > - 纯 Skynet / Lua 运行时与通用 K8s 网络踩坑记录见 [LESSONS.md](LESSONS.md)（`SB-*`）。
 
 ---
@@ -21,7 +21,7 @@
 | [配置加载、MongoDB 与 Redis 访问](docs/config-and-database.md) | 接入 `config.loader` 配置与 `secret_file`/`runtime.log_level` 校验、通过 `.database` 读写/建索引，或通过 `.redis` 与 `helper.redis_lock` 使用 Redis 缓存与分布式锁 |
 | [集群通信与网络层](docs/network.md) | 配置必填 `cluster.auth`（`"none"` 或 `"allowlist"`）、统一本地/跨节点 `network.rpc`（含 `select_call` 与非让出 `send`）、大小包保序与断连重连 |
 | [通用工具库、原生 C 扩展与测试脚手架](docs/helpers-native-and-testing.md) | 查 `helper/*`（加密/HMAC/哈希/异步 DNS/定时器/按键队列/令牌桶/事件总线/Protobuf/服务池/版本号）、`skynet_crypto` C 模块、构建校验脚本、`testkit/*` 与 `project.mk` |
-| [现场排障手册（看板与控制台联动）](docs/diagnostics.md) | 按「卡了 / 慢了 / 内存涨了 / 磁盘满了」联动看板、`skynet-console` 命令与 `docker system df` 快速定位问题 |
+| [现场排障手册（观测指标与控制台联动）](docs/diagnostics.md) | 按「卡了 / 慢了 / 内存涨了 / 磁盘满了」结合外部观测、`skynet-console` 命令与 `docker system df` 快速定位问题 |
 | [最小三层起手骨架](examples/minimal/README.md) | 新建业务仓库（如游戏服/独立平台）时直接复制起步，含第 2 层领域中间层与第 3 层节点完整示例 |
 
 ---
@@ -62,10 +62,14 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 | `BASE_IMAGE_MODE` | `auto`（默认）、`local`、`pull`、`prebuilt` | `auto` 在底座处于干净 tag 时优先复用本机镜像（缺失时配了仓库则拉取、未配则本地编一次按 tag 缓存）；底座有本地改动或未打 tag 时自动回退 `:local` 源码编译 |
 | `BASE_IMAGE_REGISTRY` | 空（默认）或仓库前缀（如 `harbor.internal/skynet`） | 为空时仅走本机缓存/本地编；配置后支持按 tag 从指定私仓或远程仓拉取 |
 | `BASE_IMAGE_TAG` | 空（自动取干净 Git tag 或 `local`）或指定版本 | 显式覆盖底座镜像版本标签 |
-| `OFFLINE` | `0`（默认）、`1` | 开启后强制 `BASE_IMAGE_MODE=prebuilt`、关闭构建代理并对业务构建追加 `--network=none` |
+| `BASE_IMAGE_PULL_ALWAYS` | `0`（默认）、`1` | `BASE_IMAGE_MODE=pull` 时即使本机已存在镜像也强制重新 `docker pull` |
+| `OFFLINE` | `0`（默认）、`1` | 开启后要求走预制镜像（未指定 `BASE_IMAGE_MODE` 或为 `auto` 时切为 `prebuilt`，若显式指定 `local`/`pull` 则报错退出）、关闭构建代理并在未指定 `BUILD_NETWORK` 时追加 `--network=none` |
 | `BUILD_PROXY` | `auto`（默认）、`off`、`system`、`<URL>` | `deploy/docker-build.sh` 构建代理模式，可配合 `BUILD_EXTRA_NO_PROXY` 追加免代理地址 |
 | `BUILD_NETWORK` | 空（默认）、`none` | 强制给 `docker buildx build` 传入 `--network=<值>`，兜底业务镜像零联网构建 |
+| `BUILD_PLATFORM` | 空（默认本机架构）或目标架构（如 `linux/amd64`） | 显式指定镜像构建、拉取与检视的目标平台 |
 | `EXPORT_PLATFORM` | 空（默认本机架构）或目标架构（如 `linux/amd64`） | `export-env` 按目标架构导出离线归档并记录在 `.manifest.txt` 中 |
+| `ENV_ARCHIVE` / `ENV_BASE_TARGETS` | 归档路径 / 空格分隔目标（默认 `build runtime dev formatter`） | 自定义 `export-env` / `import-env` 归档路径与导出目标集合 |
+| `DEBIAN_IMAGE` / `LUAROCKS_URL` / `LUALS_RELEASE_BASE_URL` | 私有基础镜像与源码/二进制下载前缀 | 纯内网或弱网编译底座镜像时，覆写默认 Debian 基础镜像、LuaRocks 与 LuaLS 下载源 |
 
 ---
 
@@ -95,11 +99,11 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 | `deploy/env-images.sh` | 解析底座预制环境镜像（`auto`/`local`/`pull`/`prebuilt`）、跨项目按 tag 复用及离线导出/导入 |
 | `deploy/check-submodules.sh` | 校验 `3rd/*` 子模块源码齐全 |
 | `../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua` | 校验业务层、中间层与底座之间无同名 Lua 模块冲突 |
-| `../skynet_base/bin/lua ../skynet_base/deploy/healthcheck.lua <port> [path]` | 无 `curl` 运行镜像内通过 `luaposix` 探活本机 `/healthz`（供 compose healthcheck 使用） |
+| `../skynet_base/bin/lua ../skynet_base/deploy/healthcheck.lua <port> [path] [timeout_sec]` | 无 `curl` 运行镜像内通过 `luaposix` 探活本机 `/healthz`（默认超时 3 秒，供 compose healthcheck 使用） |
 | `sh ../skynet_base/deploy/stamp-version.sh VERSION` | 校验 `VERSION` 为 `X.Y.Z` 并追加镜像内容 12 位摘要 |
 | `deploy/entrypoint.sh` | `runtime` 镜像默认入口脚本，将容器 `SIGTERM`/`SIGINT` 翻译为 `<control_dir>/skynet-stop` 优雅关服请求（不强杀） |
 | `deploy/console.sh <status|stop> [port]` | `3rd/skynet-console` 客户端薄封装，查询节点状态或触发关服 |
-| `3rd/skynet-console/bin/skynet-console [-p 端口] [-w 秒] [命令]` | 连接本地 `skynet_console` 执行 `list`/`top`/`task`/`diagnose` 等现场诊断命令或进入 REPL |
+| `3rd/skynet-console/bin/skynet-console [-p 端口] [-w 秒] [-t 超时秒] [命令]` | 连接本地 `skynet_console` 执行 `list`/`top`/`task`/`diagnose` 等现场诊断命令或进入 REPL |
 | `tools/format_sources.lua` / `tools/check_format.sh` / `tools/check_globals.lua` | 支持 `--root <dir>` 对指定仓库根目录格式化、检查换行/尾空白，并用 Lua 5.5 `global <const> *` 静态拦截隐式写全局 |
 
 ---
@@ -107,7 +111,7 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 ## 五、自检、测试与高频排障
 
 ```bash
-make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟、起手骨架与格式检查，与 CI 一致）
+make check                                                         # 底座完整门禁（纯净度、镜像、单测、集成冒烟、起手骨架、格式与隐式全局变量检查，与 CI 一致）
 make test                                                          # 底座离线 Busted 单元测试
 make test-integration                                              # 底座 9 项 Skynet 真实进程集成冒烟
 make test-example                                                  # 验证最小三层起手骨架（运行冒烟与示例镜像构建）

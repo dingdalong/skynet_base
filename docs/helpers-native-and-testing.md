@@ -50,12 +50,12 @@
 
 ## 二、测试脚手架与 `project.mk` 接入
 
-- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标（默认 `DEV_BUILD_NETWORK=none` 兜底零联网构建）；可用覆写变量为 `REPOSITORY`、`BASE_DIR`、`BASE_DEV_IMAGE`、`PROJECT_NAME`、`DOCKERFILE`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`DEV_BUILD_ARGS`、`DEV_BUILD_NETWORK`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
+- **派生项目单测复用**：在项目 `makefile` 中引入 `include ../skynet_base/project.mk`（若上层项目另有中间层，可由中间层 `project.mk` 薄包装它），即可直接获得镜像与单测目标（默认 `DEV_BUILD_NETWORK=none` 兜底零联网构建）；可用覆写变量为 `REPOSITORY`、`BASE_DIR`、`BASE_DEV_IMAGE`、`PROJECT_NAME`、`DOCKERFILE`、`DOCKER_BUILD`、`DEV_IMAGE`、`DEV_IMAGE_DEPS`、`TEST_DEV_IMAGE_DEP`、`DEV_BUILD_ARGS`、`DEV_BUILD_NETWORK`、`EXTRA_TEST_PATHS`、`POST_TEST_CMD`。
 - **模块隔离打桩**：离线单元测试统一用 `testkit.modules` 的 `Scope.new(overrides)`（值为 `false` 表示清空缓存强制重载被测模块），并在 `after_each` 或 `finally` 调用 `scope:restore()`，避免测试间互相污染 `package.loaded`。
 - **底座自身验证命令**：
-  - `make check`：一键执行底座完整门禁（纯净度与文档检查、镜像构建、单测、9 项集成冒烟、最小起手骨架验证、监控栈校验与格式检查，与 CI 一致）。
+  - `make check`：一键执行底座完整门禁（纯净度与文档检查、镜像构建、单测、9 项集成冒烟、最小起手骨架验证、格式检查与隐式全局变量检查，与 CI 一致）。
   - `make test`：跑全部底座离线 Busted 单测。
-  - `make test-integration`：跑 9 项 Skynet 真实进程集成冒烟（protobuf 共享、热修、服务生命周期、关服、跨节点 `cluster.auth`、HTTP/指标/辅助组件与 `network.rpc`、`skynet-console` 以及异步 DNS）。
+  - `make test-integration`：跑 9 项 Skynet 真实进程集成冒烟（protobuf 共享、运行期热修、多层热修监听、服务生命周期、关服、跨节点 `cluster.auth`、HTTP/指标/辅助组件与 `network.rpc`、`skynet-console` 以及异步 DNS）。
   - `make test-example`：验证 `examples/minimal/` 最小三层起手骨架的运行冒烟与示例镜像构建。
   - `make check-format`：校验底座源码与配置格式。
   - `make check-globals`：使用 Lua 5.5 `global <const> *` 静态扫描全仓隐式写全局。

@@ -30,7 +30,7 @@
 - `src/lualib/base/`：框架核心（在 `etc/config.path` 中拍平，业务代码用短名 `require("class")` / `require("rpc")` / `require("log")` / `require("base_error")`）。
 - `src/lualib/helper/`：跨项目复用的独立纯工具模块（按需 `require("helper.xxx")`，支持热修）。
 - `src/lualib/config/`、`network/`：通用配置校验器与跨节点 Cluster 封装。
-- `src/service/`：统一服务启动壳与 MongoDB 基类。
+- `src/service/`：统一服务启动壳、MongoDB 基类与 Redis 基类。
 - `native/`：纯通用 C 扩展（如 `skynet_crypto`）；**任何单业务项目专属 C 模块严禁放进底座**。
 
 ### 派生业务项目 / 中间层

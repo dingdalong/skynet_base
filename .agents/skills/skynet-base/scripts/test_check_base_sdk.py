@@ -94,7 +94,7 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
 
     def test_check_lessons_catches_multi_space_duplicate_and_invalid_calendar_date(self) -> None:
         with TemporaryDirectory() as tmp_dir:
-            root = Path(tmp_dir)
+            root = Path(tmp_dir).resolve()
             lessons = root / "LESSONS.md"
             lessons.write_text(
                 "# Skynet Base 通用运行经验\n\n"
@@ -217,6 +217,45 @@ local flag = "--not-a-comment" ; local v = os.getenv("BAR")
             self.assertEqual(ok_out.read_bytes(), orig_archive_bytes)
             self.assertEqual(manifest.read_text(encoding="utf-8"), orig_manifest_text)
             self.assertEqual(sorted(p.name for p in tmp.glob("ok.tar.gz*")), ["ok.tar.gz", "ok.tar.gz.manifest.txt"])
+
+    def test_check_agents_doc_requires_file_and_validates_links(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir).resolve()
+            agents = root / "AGENTS.md"
+            readme = root / "README.md"
+            readme.write_text("# Base\n", encoding="utf-8")
+
+            missing_errs: list[str] = []
+            with (
+                mock.patch.object(checker, "BASE_ROOT", root),
+                mock.patch.object(checker, "AGENTS_DOC", agents),
+            ):
+                checker.check_agents_doc({}, missing_errs)
+            self.assertEqual(len(missing_errs), 1)
+            self.assertIn("AGENTS.md", missing_errs[0])
+
+            agents.write_text(
+                "# Base\n\n[ok](README.md) [broken](missing.md) [escape](../outside.md)\n",
+                encoding="utf-8",
+            )
+            bad_errs: list[str] = []
+            with (
+                mock.patch.object(checker, "BASE_ROOT", root),
+                mock.patch.object(checker, "AGENTS_DOC", agents),
+            ):
+                checker.check_agents_doc({}, bad_errs)
+            joined = "\n".join(bad_errs)
+            self.assertIn("悬空链接 (missing.md)", joined)
+            self.assertIn("禁止外链到仓外 (../outside.md)", joined)
+
+            agents.write_text("# Base\n\n[ok](README.md)\n", encoding="utf-8")
+            ok_errs: list[str] = []
+            with (
+                mock.patch.object(checker, "BASE_ROOT", root),
+                mock.patch.object(checker, "AGENTS_DOC", agents),
+            ):
+                checker.check_agents_doc({}, ok_errs)
+            self.assertEqual(ok_errs, [])
 
 
 if __name__ == "__main__":

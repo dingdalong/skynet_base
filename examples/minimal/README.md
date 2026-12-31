@@ -38,7 +38,7 @@
 
 ## 二、什么时候用两层，什么时候拆领域镜像 / 独立仓？
 
-- **只需要纯两层（单节点小项目）**：删掉 `server/domain_sdk/`，把节点 `etc/config` 改为 `base_root = "../skynet_base/"` + `include "../../skynet_base/etc/config.path"`，节点 `etc/cfg/init.lua` 改为 `return require("config.loader").load(require("etc.cfg.schema"))`，再删去 `Dockerfile` 里复制 `domain_sdk` 的两行即可。
+- **只需要纯两层（单节点小项目）**：删掉 `server/domain_sdk/`，把节点 `etc/config` 改为 `base_root = "../skynet_base/"` + `include "../../skynet_base/etc/config.path"`，节点 `etc/cfg/init.lua` 改为 `return require("config.loader").load(require("etc.cfg.schema"))`，替换 `demo_node` 内 `etc/cfg/common.lua`、`src/service/hello/init.lua` 与 `tests/unit/hello_spec.lua` 对 `domain.*` 的引用，并删去 `Dockerfile` 中 `demo-node` 与 `dev` 两个阶段复制 `server/domain_sdk/` 的全部 4 行即可。
 - **节点超过 2 个或领域层包含原生 C 扩展**：可给领域层新增独立 `Dockerfile`（经 `deploy/env-images.sh` 传入 `BASE_RUNTIME_IMAGE` / `BASE_DEV_IMAGE` 按 tag 复用底座预制镜像），各业务节点再基于领域镜像零联网（`BUILD_NETWORK=none`）构建；若业务仓需要引入专属系统包或外部二进制下载，再单独抽一层 `server/env/Dockerfile` 继承底座并冻结外网依赖，保证业务构建始终零联网且支持 `OFFLINE=1` 离线开发。
 - **领域层何时拆成独立仓库**：在第一个项目迭代期留在业务仓内即可（单仓一次提交联调）；等出现**第二个同类项目**需要长期同步复用该领域层时，再按 `skynet_base` 同样方式抽成独立仓。
 

@@ -16,6 +16,7 @@ IGNORED_SELF_SCRIPTS = {
 BASE_ROOT = SELF_PATH.parents[4]
 DOCS_DIR = BASE_ROOT / "docs"
 EXAMPLES_DIR = BASE_ROOT / "examples"
+AGENTS_DOC = BASE_ROOT / "AGENTS.md"
 README_DOC = BASE_ROOT / "README.md"
 LESSONS_DOC = BASE_ROOT / "LESSONS.md"
 SKILL_DOC = SELF_PATH.parents[1] / "SKILL.md"
@@ -420,7 +421,7 @@ def check_links(
         path_part, _, anchor = target.partition("#")
         dest = (md_path.parent / path_part).resolve() if path_part else md_path.resolve()
         try:
-            dest.relative_to(BASE_ROOT)
+            dest.relative_to(BASE_ROOT.resolve())
         except ValueError:
             errors.append(f"{rel_str(md_path)}: 底座文档禁止外链到仓外 ({target})")
             continue
@@ -558,24 +559,38 @@ def check_purity_and_redlines(errors: list[str]) -> tuple[int, int]:
     return scanned_files, scanned_lua
 
 
+def check_agents_doc(anchor_cache: dict[Path, set[str]], errors: list[str]) -> None:
+    if not AGENTS_DOC.is_file():
+        errors.append(f"缺少必要文档: {rel_str(AGENTS_DOC)}")
+        return
+    check_trailing_newline(AGENTS_DOC, errors)
+    check_links(AGENTS_DOC, anchor_cache, errors)
+
+
 def main() -> int:
     errors: list[str] = []
     anchor_cache: dict[Path, set[str]] = {}
 
+    check_agents_doc(anchor_cache, errors)
+
+    required_ok = True
     for doc in (README_DOC, SKILL_DOC):
         if not doc.is_file():
             errors.append(f"缺少必要文档: {rel_str(doc)}")
-            break
+            required_ok = False
+            continue
         check_trailing_newline(doc, errors)
 
     if not DOCS_DIR.is_dir():
         errors.append("缺少主题手册目录: docs/")
+        required_ok = False
 
     topic_docs = sorted(DOCS_DIR.glob("*.md")) if DOCS_DIR.is_dir() else []
     if not topic_docs:
         errors.append("主题手册目录为空: docs/")
+        required_ok = False
 
-    if not errors:
+    if required_ok:
         readme_targets = check_links(README_DOC, anchor_cache, errors)
         skill_targets = check_links(SKILL_DOC, anchor_cache, errors)
 
