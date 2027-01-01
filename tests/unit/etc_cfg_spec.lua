@@ -111,6 +111,35 @@ describe("config.loader", function()
         end, "custom_limit", schema)
     end)
 
+    it("integer_field 严格校验 Lua 整数子类型，拒绝浮点整数、科学计数法、非有限数与浮点环境变量", function()
+        assert.are.equal(28800, loader.integer_field(28800, "calendar.tz_offset_sec", -43200, 50400))
+        assert.are.equal(-43200, loader.integer_field(-43200, "calendar.tz_offset_sec", -43200, 50400))
+
+        for _, bad in ipairs({ 28800.0, 1.0, 1e4, 28800.5, math.huge, -math.huge, 0 / 0, "28800", false }) do
+            assert.error_matches(function()
+                loader.integer_field(bad, "calendar.tz_offset_sec", -43200, 50400)
+            end, "calendar.tz_offset_sec")
+        end
+
+        assert_build_error(function(_, ov)
+            ov.runtime.debug_console_port = 18001.0
+        end, "runtime.debug_console_port")
+        assert_build_error(function(common)
+            common.database.port = 27017.0
+        end, "database.port")
+
+        local saved_getenv = os.getenv
+        finally(function() os.getenv = saved_getenv end)
+        os.getenv = function(name)
+            if name == "SKYNET_DEBUG_CONSOLE_PORT" then return "18011.0" end
+            return nil
+        end
+        local env = loader.base_env()
+        assert.error_matches(function()
+            loader.build(common_config(), {}, nil, env)
+        end, "runtime.debug_console_port")
+    end)
+
     it("支持通过 SKYNET_CFG_OVERRIDE 加载覆盖文件并拒绝非法文件", function()
         local path = os.tmpname()
         local saved_getenv = os.getenv

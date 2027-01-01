@@ -86,7 +86,7 @@ local function is_sequence_array(value)
     local total = 0
     for key in pairs(value) do
         total = total + 1
-        if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > count then
+        if math.type(key) ~= "integer" or key < 1 or key > count then
             return false
         end
     end
@@ -118,8 +118,7 @@ end
 ---@return integer
 function Loader.integer_field(value, field, minimum, maximum)
     if
-        type(value) ~= "number"
-        or value % 1 ~= 0
+        math.type(value) ~= "integer"
         or value < minimum
         or (maximum and value > maximum)
     then
@@ -426,7 +425,7 @@ local function validate_redis(redis)
         for key in pairs(nodes) do
             total = total + 1
             assert(
-                type(key) == "number" and key % 1 == 0 and key >= 1 and key <= count,
+                math.type(key) == "integer" and key >= 1 and key <= count,
                 "服务器配置 redis.cluster_nodes 必须是连续数组"
             )
         end
