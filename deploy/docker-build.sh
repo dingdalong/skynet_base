@@ -5,6 +5,8 @@ set -eu
 # 无需开启 TUN 即可在构建阶段使用本机或指定代理加速海外包下载。
 # 支持 OFFLINE=1（自动关闭代理并强制 --network=none）、BUILD_NETWORK 与 BUILD_PLATFORM。
 # 上层项目可通过 BUILD_EXTRA_NO_PROXY 追加私有仓库等免代理地址。
+# 当带 --load -t/--tag 覆盖已有同名标签成功后，自动回收被挤掉且已无任何标签引用的旧镜像 ID
+# （不带 -f，仍有容器引用时安全跳过），从源头消灭悬空镜像堆积。
 
 rewrite_loopback() {
     url=$1
@@ -72,6 +74,48 @@ if [ "${1:-}" = "--print-build-proxy" ]; then
     exit 0
 fi
 
+# 仅在带 --load 时记录各 -t/--tag 目标的旧 Image ID，供构建成功后回收被替换的悬空旧镜像。
+has_load=0
+tag_refs=""
+skip_next=0
+for arg in "$@"; do
+    if [ "$skip_next" = "1" ]; then
+        tag_refs="${tag_refs}${arg}
+"
+        skip_next=0
+        continue
+    fi
+    case "$arg" in
+        --)
+            break
+            ;;
+        --load|--load=true)
+            has_load=1
+            ;;
+        -t|--tag)
+            skip_next=1
+            ;;
+        --tag=*)
+            tag_refs="${tag_refs}${arg#--tag=}
+"
+            ;;
+    esac
+done
+
+old_pairs=""
+if [ "$has_load" = "1" ] && [ -n "$tag_refs" ] && command -v docker >/dev/null 2>&1; then
+    while IFS= read -r ref; do
+        [ -n "$ref" ] || continue
+        old_id=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)
+        if [ -n "$old_id" ]; then
+            old_pairs="${old_pairs}${ref}	${old_id}
+"
+        fi
+    done <<EOF
+$tag_refs
+EOF
+fi
+
 if [ -n "$http_p" ] || [ -n "$https_p" ]; then
     default_no_proxy="localhost,127.0.0.1,::1,.local"
     if [ -n "${BUILD_EXTRA_NO_PROXY:-}" ]; then
@@ -112,4 +156,26 @@ if [ -n "$build_platform" ]; then
     set -- --platform="$build_platform" "$@"
 fi
 
-exec docker buildx build "$@"
+if [ -z "$old_pairs" ]; then
+    exec docker buildx build "$@"
+fi
+
+docker buildx build "$@"
+
+seen_ids="|"
+while IFS='	' read -r ref old_id; do
+    [ -n "$old_id" ] || continue
+    case "$seen_ids" in
+        *"|${old_id}|"*) continue ;;
+    esac
+    new_id=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)
+    if [ -n "$new_id" ] && [ "$new_id" != "$old_id" ]; then
+        tag_count=$(docker image inspect --format '{{len .RepoTags}}' "$old_id" 2>/dev/null || echo "")
+        if [ "$tag_count" = "0" ]; then
+            docker image rm "$old_id" >/dev/null 2>&1 || true
+        fi
+    fi
+    seen_ids="${seen_ids}${old_id}|"
+done <<EOF
+$old_pairs
+EOF

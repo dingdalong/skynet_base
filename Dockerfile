@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/skynet/server/skynet_base
 
-FROM build-tools AS build
+FROM build-tools AS build-core
 COPY toolchain.mk ./toolchain.mk
 COPY 3rd ./3rd
 COPY native ./native
@@ -14,15 +14,19 @@ RUN make -f toolchain.mk build
 RUN --network=none sh deploy/build-luaposix.sh \
     && cp -R /opt/posix/posix ./luaclib/posix
 
+FROM build-core AS build
+ARG BASE_FINGERPRINT=dev
+LABEL skynet.base.fingerprint="${BASE_FINGERPRINT}"
+
 FROM ${DEBIAN_IMAGE} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/skynet/server/skynet_base
-COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/skynet ./3rd/skynet/skynet
-COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/cservice ./3rd/skynet/cservice
-COPY --from=build /opt/skynet/server/skynet_base/3rd/skynet/luaclib ./3rd/skynet/luaclib
-COPY --from=build /opt/skynet/server/skynet_base/luaclib ./luaclib
-COPY --from=build /opt/skynet/server/skynet_base/bin ./bin
+COPY --from=build-core /opt/skynet/server/skynet_base/3rd/skynet/skynet ./3rd/skynet/skynet
+COPY --from=build-core /opt/skynet/server/skynet_base/3rd/skynet/cservice ./3rd/skynet/cservice
+COPY --from=build-core /opt/skynet/server/skynet_base/3rd/skynet/luaclib ./3rd/skynet/luaclib
+COPY --from=build-core /opt/skynet/server/skynet_base/luaclib ./luaclib
+COPY --from=build-core /opt/skynet/server/skynet_base/bin ./bin
 COPY 3rd/skynet/lualib ./3rd/skynet/lualib
 COPY 3rd/skynet/service ./3rd/skynet/service
 COPY 3rd/lua-protobuf/*.lua ./3rd/lua-protobuf/
@@ -39,6 +43,8 @@ COPY src/service/database ./src/service/database
 COPY src/service/redis ./src/service/redis
 COPY deploy/check_modules.lua deploy/console.sh deploy/entrypoint.sh deploy/healthcheck.lua deploy/stamp-version.sh ./deploy/
 ENTRYPOINT ["/opt/skynet/server/skynet_base/deploy/entrypoint.sh"]
+ARG BASE_FINGERPRINT=dev
+LABEL skynet.base.fingerprint="${BASE_FINGERPRINT}"
 
 FROM build-tools AS dev-tools
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -48,7 +54,7 @@ FROM dev-tools AS dev
 RUN apt-get update && apt-get install -y --no-install-recommends \
     jq netcat-openbsd openssl python3 unzip \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /opt/skynet /opt/skynet
+COPY --from=build-core /opt/skynet /opt/skynet
 ARG LUAROCKS_URL=https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.gz
 RUN curl -fsSL "${LUAROCKS_URL}" \
     | tar xz -C /tmp \
@@ -64,6 +70,8 @@ COPY deploy ./deploy
 COPY tests ./tests
 COPY examples ./examples
 ENV PATH="/opt/skynet/server/skynet_base/bin:/opt/skynet/server/skynet_base/3rd/skynet:${PATH}"
+ARG BASE_FINGERPRINT=dev
+LABEL skynet.base.fingerprint="${BASE_FINGERPRINT}"
 
 FROM dev-tools AS formatter
 # 安装层不继承任何仓库源码，最后才从 build 取 Lua 和格式化脚本的 C 模块。
@@ -81,8 +89,10 @@ RUN case "$TARGETARCH" in \
     && printf '%s  %s\n' "$checksum" /tmp/luals.tar.gz | sha256sum -c - \
     && mkdir /opt/luals && tar -xzf /tmp/luals.tar.gz -C /opt/luals \
     && rm /tmp/luals.tar.gz
-COPY --from=build /opt/skynet/server/skynet_base/bin/lua /usr/local/bin/lua
-COPY --from=build /opt/skynet/server/skynet_base/luaclib/cjson.so \
+COPY --from=build-core /opt/skynet/server/skynet_base/bin/lua /usr/local/bin/lua
+COPY --from=build-core /opt/skynet/server/skynet_base/luaclib/cjson.so \
     /opt/skynet/server/skynet_base/luaclib/lfs.so ./luaclib/
 ENV PATH="/opt/luals/bin:${PATH}" \
     LUA_CPATH="/opt/skynet/server/skynet_base/luaclib/?.so;;"
+ARG BASE_FINGERPRINT=dev
+LABEL skynet.base.fingerprint="${BASE_FINGERPRINT}"

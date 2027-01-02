@@ -47,7 +47,7 @@ flowchart LR
 | `formatter` | `[<仓库>/]skynet-base-formatter:<tag>` | 统一提供 LuaLS 与 `clang-format` 格式化检查 |
 
 ```bash
-make images           # 准备 build / runtime 预制环境镜像（干净 tag 本机自动复用，跨项目共享）
+make images           # 准备 build / runtime 预制环境镜像（本地统一 :local + LABEL 指纹复用，覆盖自动回收旧悬空 ID）
 make dev-image        # 准备开发测试环境镜像
 make formatter-image  # 准备代码格式化镜像
 make export-env       # 将 4 个环境镜像去重打包为离线归档（ENV_ARCHIVE / EXPORT_PLATFORM 可选）
@@ -59,12 +59,12 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 
 | 变量 | 可用值 | 说明 |
 | --- | --- | --- |
-| `BASE_IMAGE_MODE` | `auto`（默认）、`local`、`pull`、`prebuilt` | `auto` 在底座处于干净 tag 时优先复用本机镜像（缺失时配了仓库则拉取、未配则本地编一次按 tag 缓存）；底座有本地改动或未打 tag 时自动回退 `:local` 源码编译 |
-| `BASE_IMAGE_REGISTRY` | 空（默认）或仓库前缀（如 `harbor.internal/skynet`） | 为空时仅走本机缓存/本地编；配置后支持按 tag 从指定私仓或远程仓拉取 |
-| `BASE_IMAGE_TAG` | 空（自动取干净 Git tag 或 `local`）或指定版本 | 显式覆盖底座镜像版本标签 |
+| `BASE_IMAGE_MODE` | `auto`（默认）、`local`、`pull`、`prebuilt` | `auto` 优先按 `LABEL skynet.base.fingerprint` 毫秒级复用本机镜像（本地不配仓时统一固定 `:local`，变更即原地覆盖并由 `docker-build.sh` 自动回收旧悬空 ID；配远程仓且处于干净 tag 时按 tag 拉取） |
+| `BASE_IMAGE_REGISTRY` | 空（默认）或仓库前缀（如 `harbor.internal/skynet`） | 为空时本地固定使用 `:local` 标签复用；配置后在干净 tag 下采用版本标签并支持从指定私仓或远程仓拉取 |
+| `BASE_IMAGE_TAG` | 空（本地默认 `local`，配仓时自动取干净 Git tag）或指定版本 | 显式覆盖底座镜像版本标签 |
 | `BASE_IMAGE_PULL_ALWAYS` | `0`（默认）、`1` | `BASE_IMAGE_MODE=pull` 时即使本机已存在镜像也强制重新 `docker pull` |
-| `OFFLINE` | `0`（默认）、`1` | 开启后要求走预制镜像（未指定 `BASE_IMAGE_MODE` 或为 `auto` 时切为 `prebuilt`，若显式指定 `local`/`pull` 则报错退出）、关闭构建代理并在未指定 `BUILD_NETWORK` 时追加 `--network=none` |
-| `BUILD_PROXY` | `auto`（默认）、`off`、`system`、`<URL>` | `deploy/docker-build.sh` 构建代理模式，可配合 `BUILD_EXTRA_NO_PROXY` 追加免代理地址 |
+| `OFFLINE` | `0`（默认）、`1` | 开启后要求走预制镜像并严格核验 `LABEL` 指纹（未指定 `BASE_IMAGE_MODE` 或为 `auto` 时切为 `prebuilt`，若显式指定 `local`/`pull` 则报错退出）、关闭构建代理并在未指定 `BUILD_NETWORK` 时追加 `--network=none` |
+| `BUILD_PROXY` | `auto`（默认）、`off`、`system`、`<URL>` | `deploy/docker-build.sh` 构建代理模式，可配合 `BUILD_EXTRA_NO_PROXY` 追加免代理地址；`--load -t` 覆盖同名标签成功后自动回收已无标签引用的旧镜像 ID |
 | `BUILD_NETWORK` | 空（默认）、`none` | 强制给 `docker buildx build` 传入 `--network=<值>`，兜底业务镜像零联网构建 |
 | `BUILD_PLATFORM` | 空（默认本机架构）或目标架构（如 `linux/amd64`） | 显式指定镜像构建、拉取与检视的目标平台 |
 | `EXPORT_PLATFORM` | 空（默认本机架构）或目标架构（如 `linux/amd64`） | `export-env` 按目标架构导出离线归档并记录在 `.manifest.txt` 中 |
@@ -96,7 +96,8 @@ make dev-shell        # 以离线 dev 容器打开交互式开发终端（--netw
 
 | 脚本 | 作用 |
 | --- | --- |
-| `deploy/env-images.sh` | 解析底座预制环境镜像（`auto`/`local`/`pull`/`prebuilt`）、跨项目按 tag 复用及离线导出/导入 |
+| `deploy/env-images.sh` | 解析底座预制环境镜像（`auto`/`local`/`pull`/`prebuilt`）、本地 `:local` + `LABEL` 指纹复用与远程 tag 拉取，以及离线导出/导入 |
+| `deploy/docker-build.sh` | 统一封装 `docker buildx build`（代理、`OFFLINE=1`、`--network`、`--platform`），并在 `--load -t` 覆盖成功后自动回收悬空旧镜像 ID |
 | `deploy/check-submodules.sh` | 校验 `3rd/*` 子模块源码齐全 |
 | `../skynet_base/bin/lua ../skynet_base/deploy/check_modules.lua` | 校验业务层、中间层与底座之间无同名 Lua 模块冲突 |
 | `../skynet_base/bin/lua ../skynet_base/deploy/healthcheck.lua <port> [path] [timeout_sec]` | 无 `curl` 运行镜像内通过 `luaposix` 探活本机 `/healthz`（默认超时 3 秒，供 compose healthcheck 使用） |

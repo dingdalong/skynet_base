@@ -35,7 +35,7 @@ FORMAT_RUN = $(DEV_RUN) --network none --user "$$(id -u):$$(id -g)" -e HOME=/tmp
 
 help:
 	@printf '%s\n' \
-		"  make images           准备底座 build / runtime 基础镜像（干净 tag 自动复用）" \
+		"  make images           准备底座 build / runtime 基础镜像（本地统一 :local + LABEL 指纹复用）" \
 		"  make dev-image        准备底座开发测试镜像" \
 		"  make formatter-image  准备代码格式化镜像" \
 		"  make export-env       导出底座预制环境离线包（ENV_ARCHIVE / EXPORT_PLATFORM 可选）" \
